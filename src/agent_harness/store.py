@@ -1,0 +1,366 @@
+"""All durable state. Every write by a worker is fenced by its lease token."""
+
+from __future__ import annotations
+
+import json
+import math
+import time
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
+from importlib.resources import files
+from typing import Any
+from uuid import UUID
+
+from psycopg import AsyncConnection
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
+
+from .models import (
+    CallOutcome,
+    Lease,
+    LeaseLost,
+    OutcomeKind,
+    RunStatus,
+    StepRecord,
+    StepStatus,
+    ToolCall,
+)
+
+_SCHEMA_LOCK = 7_301_551
+
+
+class RequestKeyConflict(Exception):
+    """The request key was already used for a different run."""
+
+
+class InvalidRunState(Exception):
+    """The run is missing, or not in a state that allows the request."""
+
+
+def _clean(value: Any) -> Any:
+    """Make a value storable as jsonb, which rejects NUL characters, NaN and infinity."""
+    if isinstance(value, str):
+        return value.replace("\x00", "\ufffd").encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {_clean(str(key)): _clean(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_clean(item) for item in value]
+    return value
+
+
+def _json(value: Any) -> str:
+    return json.dumps(_clean(value), allow_nan=False)
+
+
+class Store:
+    def __init__(self, dsn: str, *, lease_seconds: float = 30, pool_size: int = 10) -> None:
+        self.lease_seconds = lease_seconds
+        self._pool = AsyncConnectionPool(
+            dsn,
+            min_size=1,
+            max_size=pool_size,
+            open=False,
+            kwargs={"row_factory": dict_row},
+            check=AsyncConnectionPool.check_connection,
+        )
+
+    async def __aenter__(self) -> Store:
+        await self._pool.open(wait=True)
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self._pool.close()
+
+    async def migrate(self) -> None:
+        async with self._pool.connection() as conn:
+            await conn.execute("SELECT pg_advisory_xact_lock(%s)", (_SCHEMA_LOCK,))
+            schema = files("agent_harness").joinpath("schema.sql").read_text()
+            await conn.execute(schema)
+
+    # Client operations
+
+    async def submit(
+        self, agent: str, input: Any, *, request_key: str | None = None, max_steps: int = 50
+    ) -> UUID:
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                """INSERT INTO runs (agent, input, request_key, max_steps)
+                   VALUES (%s, %s::jsonb, %s, %s)
+                   ON CONFLICT (request_key) DO NOTHING RETURNING id""",
+                (agent, _json(input), request_key, max_steps),
+            )
+            if row := await cur.fetchone():
+                return row["id"]
+            cur = await conn.execute(
+                """SELECT id, agent = %s AND input = %s::jsonb AND max_steps = %s AS same
+                   FROM runs WHERE request_key = %s""",
+                (agent, _json(input), max_steps, request_key),
+            )
+            row = await cur.fetchone()
+            if not row["same"]:
+                raise RequestKeyConflict(request_key)
+            return row["id"]
+
+    async def get_run(self, run_id: UUID) -> dict[str, Any]:
+        async with self._pool.connection() as conn:
+            cur = await conn.execute("SELECT * FROM runs WHERE id = %s", (run_id,))
+            row = await cur.fetchone()
+        if row is None:
+            raise InvalidRunState(f"no run {run_id}")
+        return row
+
+    async def attempts(self, run_id: UUID) -> list[dict[str, Any]]:
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT * FROM attempts WHERE run_id = %s ORDER BY seq, attempt", (run_id,)
+            )
+            return await cur.fetchall()
+
+    async def history(self, run_id: UUID) -> list[StepRecord]:
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                """SELECT s.seq, s.tool, s.arguments, s.status, s.outcome, s.tries,
+                          extract(epoch FROM clock_timestamp() - a.started_at)::float8
+                              AS seconds_since_start
+                   FROM steps s
+                   LEFT JOIN LATERAL (
+                       SELECT started_at FROM attempts
+                       WHERE run_id = s.run_id AND seq = s.seq
+                       ORDER BY attempt DESC LIMIT 1
+                   ) a ON true
+                   WHERE s.run_id = %s ORDER BY s.seq""",
+                (run_id,),
+            )
+            rows = await cur.fetchall()
+        return [StepRecord(**{**row, "status": StepStatus(row["status"])}) for row in rows]
+
+    async def cancel(self, run_id: UUID) -> RunStatus:
+        """Cancel now if no worker holds the run, else ask its worker to stop."""
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                """UPDATE runs SET
+                       cancel_requested = true,
+                       status = CASE WHEN status = 'running' THEN status ELSE 'cancelled' END,
+                       updated_at = now()
+                   WHERE id = %s AND status IN ('queued', 'waiting', 'paused', 'running')
+                   RETURNING status""",
+                (run_id,),
+            )
+            row = await cur.fetchone()
+        if row is None:
+            raise InvalidRunState(f"run {run_id} is missing or already finished")
+        return RunStatus(row["status"])
+
+    async def resolve(self, run_id: UUID, action: str, value: Any = None) -> None:
+        """Apply a human's decision to a paused run and queue it again.
+
+        "succeeded" and "failed" settle the open step. "retry" allows it to be sent again.
+        """
+        if action not in ("succeeded", "failed", "retry"):
+            raise ValueError(f"unknown action {action!r}")
+        async with self._pool.connection() as conn:
+            cur = await conn.execute("SELECT status FROM runs WHERE id = %s FOR UPDATE", (run_id,))
+            row = await cur.fetchone()
+            if row is None or row["status"] != RunStatus.PAUSED:
+                raise InvalidRunState(f"run {run_id} is not paused")
+            open_step = """run_id = %s AND status IN ('decided', 'started', 'unknown')"""
+            if action == "retry":
+                await conn.execute(
+                    f"UPDATE steps SET status = 'decided', tries = 0, updated_at = now() "
+                    f"WHERE {open_step}",
+                    (run_id,),
+                )
+            else:
+                cur = await conn.execute(
+                    f"UPDATE steps SET status = %s, outcome = %s::jsonb, updated_at = now() "
+                    f"WHERE {open_step}",
+                    (action, _json({"resolved_by": "human", "value": value}), run_id),
+                )
+                if cur.rowcount == 0:
+                    raise InvalidRunState(f"run {run_id} has no open step to settle")
+            await conn.execute(
+                """UPDATE runs SET status = 'queued', wake_at = now(), reason = NULL,
+                       crashes = 0, failures = 0, updated_at = now() WHERE id = %s""",
+                (run_id,),
+            )
+
+    # Worker operations
+
+    async def claim(self, owner: str, agents: Sequence[str]) -> Lease | None:
+        """Take one run that is ready, or whose worker stopped renewing its lease."""
+        sent = time.monotonic()
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                """UPDATE runs SET
+                       crashes = crashes + (status = 'running')::int,
+                       status = 'running',
+                       lease_owner = %s,
+                       lease_token = lease_token + 1,
+                       lease_expires_at = now() + make_interval(secs => %s),
+                       updated_at = now()
+                   WHERE id = (
+                       SELECT id FROM runs
+                       WHERE agent = ANY(%s) AND (
+                           (status IN ('queued', 'waiting') AND wake_at <= now())
+                           OR (status = 'running' AND lease_expires_at < now()))
+                       ORDER BY wake_at LIMIT 1
+                       FOR UPDATE SKIP LOCKED)
+                   RETURNING id, lease_token, agent, input, max_steps, crashes, failures""",
+                (owner, self.lease_seconds, list(agents)),
+            )
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        return Lease(
+            run_id=row["id"],
+            token=row["lease_token"],
+            agent=row["agent"],
+            input=row["input"],
+            max_steps=row["max_steps"],
+            crashes=row["crashes"],
+            failures=row["failures"],
+            deadline=sent + self.lease_seconds,
+        )
+
+    @asynccontextmanager
+    async def _fenced(self, lease: Lease) -> AsyncIterator[tuple[AsyncConnection, bool]]:
+        """Open a transaction that proves the lease is current, and renews it.
+
+        The update locks the run's row, so ownership can't change before the commit.
+        """
+        sent = time.monotonic()
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                """UPDATE runs SET lease_expires_at = now() + make_interval(secs => %s),
+                       updated_at = now()
+                   WHERE id = %s AND lease_token = %s AND status = 'running'
+                   RETURNING cancel_requested""",
+                (self.lease_seconds, lease.run_id, lease.token),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                raise LeaseLost(f"run {lease.run_id} is no longer held with token {lease.token}")
+            yield conn, row["cancel_requested"]
+        lease.deadline = max(lease.deadline, sent + self.lease_seconds)
+
+    async def renew(self, lease: Lease) -> bool:
+        """Extend the lease. Returns whether someone asked to cancel the run."""
+        async with self._fenced(lease) as (_, cancel_requested):
+            return cancel_requested
+
+    async def save_decision(self, lease: Lease, seq: int, call: ToolCall) -> None:
+        async with self._fenced(lease) as (conn, _):
+            await conn.execute(
+                "INSERT INTO steps (run_id, seq, tool, arguments) VALUES (%s, %s, %s, %s::jsonb)",
+                (lease.run_id, seq, _clean(call.tool), _json(call.arguments)),
+            )
+            await self._mark_progress(conn, lease)
+
+    async def begin_attempt(self, lease: Lease, seq: int) -> int:
+        """Record the intent to call a tool. Must commit before the call is sent."""
+        async with self._fenced(lease) as (conn, _):
+            await conn.execute(
+                """UPDATE attempts SET status = 'unknown', finished_at = now()
+                   WHERE run_id = %s AND seq = %s AND status = 'started'""",
+                (lease.run_id, seq),
+            )
+            await conn.execute(
+                """UPDATE steps SET status = 'started', tries = tries + 1, updated_at = now()
+                   WHERE run_id = %s AND seq = %s""",
+                (lease.run_id, seq),
+            )
+            cur = await conn.execute(
+                """INSERT INTO attempts (run_id, seq, attempt, lease_token)
+                   SELECT %s, %s, coalesce(max(attempt), 0) + 1, %s
+                   FROM attempts WHERE run_id = %s AND seq = %s
+                   RETURNING attempt""",
+                (lease.run_id, seq, lease.token, lease.run_id, seq),
+            )
+            return (await cur.fetchone())["attempt"]
+
+    async def end_attempt(self, lease: Lease, seq: int, attempt: int, outcome: CallOutcome) -> None:
+        async with self._fenced(lease) as (conn, _):
+            await conn.execute(
+                """UPDATE attempts SET status = %s, detail = %s::jsonb, finished_at = now()
+                   WHERE run_id = %s AND seq = %s AND attempt = %s""",
+                (outcome.kind, _json(outcome.value), lease.run_id, seq, attempt),
+            )
+            if outcome.kind in (OutcomeKind.SUCCEEDED, OutcomeKind.FAILED):
+                cur = await conn.execute(
+                    """SELECT EXISTS (SELECT 1 FROM attempts WHERE run_id = %s AND seq = %s
+                           AND status = 'unknown') AS uncertain""",
+                    (lease.run_id, seq),
+                )
+                uncertain = (await cur.fetchone())["uncertain"]
+                value = outcome.value
+                if outcome.kind is OutcomeKind.FAILED and uncertain:
+                    value = {
+                        "error": value,
+                        "note": "An earlier attempt had no clear outcome and may have worked.",
+                    }
+                await self._settle(conn, lease, seq, StepStatus(outcome.kind), value)
+                return
+            # An unsent attempt changes nothing, but an earlier one may still be unresolved.
+            await conn.execute(
+                """UPDATE steps SET updated_at = now(), status = CASE WHEN EXISTS (
+                           SELECT 1 FROM attempts WHERE run_id = %s AND seq = %s
+                           AND status = 'unknown') THEN 'unknown' ELSE 'decided' END
+                   WHERE run_id = %s AND seq = %s""",
+                (lease.run_id, seq, lease.run_id, seq),
+            )
+
+    async def settle_step(self, lease: Lease, seq: int, status: StepStatus, value: Any) -> None:
+        """Close a step without a new attempt."""
+        async with self._fenced(lease) as (conn, _):
+            await self._settle(conn, lease, seq, status, value)
+
+    async def release(
+        self, lease: Lease, delay_seconds: float, reason: str, *, failed: bool = False
+    ) -> None:
+        """Give the run up until a saved wake-up time. Any worker may continue it."""
+        async with self._fenced(lease) as (conn, _):
+            await conn.execute(
+                """UPDATE runs SET status = 'waiting', reason = %s, lease_owner = NULL,
+                       wake_at = now() + make_interval(secs => %s),
+                       failures = failures + %s
+                   WHERE id = %s""",
+                (_clean(reason), delay_seconds, int(failed), lease.run_id),
+            )
+
+    async def pause(self, lease: Lease, reason: str) -> None:
+        await self._leave_running(lease, RunStatus.PAUSED, None, reason)
+
+    async def finish(
+        self, lease: Lease, status: RunStatus, *, result: Any = None, reason: str | None = None
+    ) -> None:
+        await self._leave_running(lease, status, result, reason)
+
+    async def _leave_running(
+        self, lease: Lease, status: RunStatus, result: Any, reason: str | None
+    ) -> None:
+        async with self._fenced(lease) as (conn, _):
+            await conn.execute(
+                """UPDATE runs SET result = %s::jsonb, reason = %s, lease_owner = NULL,
+                       status = CASE WHEN cancel_requested AND %s = 'paused'
+                                THEN 'cancelled' ELSE %s END
+                   WHERE id = %s""",
+                (_json(result), _clean(reason), status, status, lease.run_id),
+            )
+
+    async def _settle(
+        self, conn: AsyncConnection, lease: Lease, seq: int, status: StepStatus, value: Any
+    ) -> None:
+        await conn.execute(
+            """UPDATE steps SET status = %s, outcome = %s::jsonb, updated_at = now()
+               WHERE run_id = %s AND seq = %s""",
+            (status, _json(value), lease.run_id, seq),
+        )
+        await self._mark_progress(conn, lease)
+
+    async def _mark_progress(self, conn: AsyncConnection, lease: Lease) -> None:
+        await conn.execute(
+            "UPDATE runs SET crashes = 0, failures = 0 WHERE id = %s", (lease.run_id,)
+        )
+        lease.crashes = lease.failures = 0

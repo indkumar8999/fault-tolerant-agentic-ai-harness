@@ -1,0 +1,31 @@
+# Which agents a worker can run, the MCP server they use, and how each tool recovers.
+# A tool that isn't listed counts as unsafe: an unclear outcome pauses the run.
+tool_server:
+  command: python
+  args: ["-m", "agent_harness.toolbox"]
+  env:
+    TOOLBOX_DB: toolbox.db
+
+agents:
+  scripted: agent_harness.agents:ScriptedAgent
+
+lease_seconds: 15
+concurrency: 4
+
+tools:
+  kv_get:
+    recovery: read_only
+    timeout_seconds: 10
+  kv_set:
+    recovery: idempotent
+    timeout_seconds: 10
+  counter_add:
+    recovery: idempotent
+    key_argument: idempotency_key
+    timeout_seconds: 10
+  ledger_append:
+    recovery: checkable
+    key_argument: operation_key
+    check_tool: ledger_status
+    timeout_seconds: 10
+    settle_seconds: 2

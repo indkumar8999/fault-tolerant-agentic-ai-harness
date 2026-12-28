@@ -1,0 +1,77 @@
+# Decision log
+
+Newest last. Don't rewrite an old decision: add a new one that says which it replaces.
+
+## 1. The product is the runtime, not an agent (2026-12-27)
+
+**Decision:** Build a generic fault-tolerant harness. Kubernetes is one later test workload.
+**Why:** The runtime is reusable, and it can be tested without a cluster.
+**Instead of:** A Kubernetes incident-response agent.
+
+## 2. PostgreSQL holds both state and queue (2026-12-27)
+
+**Decision:** Runs, steps, attempts and leases live in Postgres. Workers claim runs with
+`FOR UPDATE SKIP LOCKED`.
+**Why:** State and queue change in one transaction, and there is only one system to run.
+**Instead of:** Temporal, which is more mature but would replace the part this project exists to
+build. Redis, SQS or Kafka, which add a second system to keep in sync.
+
+## 3. Leases with fencing tokens (2026-12-27)
+
+**Decision:** Each claim raises a run's token. Every worker write checks the token in the same
+transaction, which also renews the lease.
+**Why:** A frozen worker can wake up after another has taken over. A lease alone wouldn't stop
+its writes.
+**Limit:** Outside tools don't know about the token, so fencing can't stop a call already sent.
+Decision 9 narrows that gap, and recovery policies handle the rest.
+
+## 4. Save the decision, then the intent, then the outcome (2026-12-27)
+
+**Decision:** Three separate commits per step.
+**Why:** Models may answer differently each time, so a retry must reuse the saved decision. A
+saved intent tells recovery that a call *may* have happened.
+**Instead of:** Saving only results, which hides an action that completed just before a crash.
+
+## 5. A recovery policy per tool, unsafe by default (2026-12-27)
+
+**Decision:** `read_only`, `idempotent`, `checkable` or `unsafe`, set in config. Unlisted tools
+are unsafe.
+**Why:** The runtime can't know whether repeating a call is safe.
+**MCP hints are ignored:** the SDK itself says never to base decisions on annotations from
+untrusted servers.
+
+## 6. "Not found" only counts once the call can't land any more (2026-12-27)
+
+**Decision:** Before retrying a checkable call, wait for its timeout plus `settle_seconds`. If
+the worker vanished, also wait one lease, because it may have frozen before sending.
+**Why:** A status check can say "not found" while the original call is still on its way.
+**Limit:** `settle_seconds` is an assumption about the tool, not something we can prove.
+
+## 7. "Never sent" is different from "unknown" (2026-12-27)
+
+**Decision:** If the tool server can't be reached, retry even an unsafe tool. If an earlier
+attempt at the same step was unclear, the step stays unknown.
+**Why:** Nothing can have happened when nothing was sent, so pausing would waste a person's time.
+
+## 8. A tool's own error is a known outcome (2026-12-27)
+
+**Decision:** Save errors a tool returns as failed, and let the agent decide what to do next. If
+an earlier attempt was unclear, the outcome says so.
+**Limit:** A tool that fails halfway may leave partial effects. Only the tool can report those.
+
+## 9. Check the lease just before sending (2026-12-27)
+
+**Decision:** The tool gateway runs the lease check after connecting, right before the request.
+**Why:** The first version checked before connecting, and connecting can be slow.
+
+## 10. The agent runs inside the worker (2026-12-27)
+
+**Decision:** An agent is a Python object with one method, not a separate service.
+**Why:** A service adds a network hop and another failure mode, with no benefit yet.
+
+## 11. Stage 1 leaves some things out on purpose (2026-12-27)
+
+**Decision:** No HTTP API, LLM agent, approval before a call, metrics, or multiple MCP servers per
+worker. The CLI covers submitting, inspecting and resolving runs.
+**Why:** Recovery had to be proven first. Schema changes also have no migration tool yet:
+`migrate` only creates missing tables.
