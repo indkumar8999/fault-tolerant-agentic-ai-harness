@@ -82,3 +82,24 @@ CREATE TABLE IF NOT EXISTS compactions (
 );
 
 CREATE INDEX IF NOT EXISTS compactions_run ON compactions (run_id, id);
+
+CREATE TABLE IF NOT EXISTS conversations (
+    id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    agent      text NOT NULL,
+    status     text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+    max_tokens bigint NOT NULL CHECK (max_tokens > 0),
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- A turn of a conversation is a run: its input is the user's message, its result the reply.
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS conversation_id uuid
+    REFERENCES conversations (id) ON DELETE CASCADE;
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS turn integer;
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS reply_state json;
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS reply_tokens bigint NOT NULL DEFAULT 0;
+CREATE UNIQUE INDEX IF NOT EXISTS runs_turn ON runs (conversation_id, turn);
+CREATE UNIQUE INDEX IF NOT EXISTS runs_one_active_turn ON runs (conversation_id)
+    WHERE status = 'running';
+
+-- In compactions, upto_seq and made_at_seq count every entry of the history: messages and steps.
+ALTER TABLE compactions ADD COLUMN IF NOT EXISTS pinned_seq integer;

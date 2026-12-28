@@ -11,9 +11,11 @@ import sys
 from dataclasses import asdict
 from uuid import UUID
 
+from .compaction import reply_text
 from .config import Config
 from .engine import Engine
 from .gateway import McpGateway
+from .models import RunStatus
 from .store import InvalidRunState, RequestKeyConflict, Store
 from .worker import Worker
 
@@ -43,6 +45,10 @@ def _parser() -> argparse.ArgumentParser:
     for name, text in (("show", "print a run and its steps"), ("cancel", "stop a run")):
         commands.add_parser(name, help=text).add_argument("run_id", type=UUID)
 
+    chat = commands.add_parser("chat", help="talk to an agent; a worker must be running")
+    chat.add_argument("agent", nargs="?", help="start a new conversation with this agent")
+    chat.add_argument("--conversation", type=UUID, help="continue this one instead")
+
     commands.add_parser("approvals", help="list the calls waiting for approval")
     for name, text in (("approve", "allow a waiting call"), ("reject", "refuse a waiting call")):
         decide = commands.add_parser(name, help=text)
@@ -54,6 +60,50 @@ def _parser() -> argparse.ArgumentParser:
     resolve.add_argument("action", choices=["succeeded", "failed", "retry"])
     resolve.add_argument("--value", help="the step's result, as JSON", default="null")
     return parser
+
+
+async def _chat(store: Store, agent: str | None, conversation_id: UUID | None) -> None:
+    if (agent is None) == (conversation_id is None):
+        sys.exit("Give either an agent or --conversation.")
+    if conversation_id is None:
+        conversation_id = await store.create_conversation(agent)
+    else:
+        for turn in await store.list_turns(conversation_id, limit=1000):
+            print(f"you> {turn['input']}")
+            await _show_reply(store, turn["id"])
+    print(f"Conversation {conversation_id}. Leave with Ctrl-D.")
+    while True:
+        try:
+            text = (await asyncio.to_thread(input, "you> ")).strip()
+        except EOFError:
+            print()
+            return
+        if text:
+            await _show_reply(store, await store.send_message(conversation_id, text))
+
+
+async def _show_reply(store: Store, run_id: UUID) -> None:
+    while True:
+        run = await store.get_run(run_id)
+        match run["status"]:
+            case RunStatus.SUCCEEDED:
+                print(f"{run['agent']}> {reply_text(run['result'])}")
+                return
+            case RunStatus.FAILED | RunStatus.CANCELLED:
+                print(f"[{run['status']}: {run['reason'] or 'no reason given'}]")
+                return
+            case RunStatus.PAUSED:
+                waiting = await store.pending_approvals(run_id)
+                if not waiting:
+                    print(f"[paused: {run['reason']}]")
+                    print(f"Later messages wait until you resolve or cancel run {run_id}.")
+                    return
+                call = waiting[0]
+                print(f"[wants to call {call['tool']} with {json.dumps(call['arguments'])}]")
+                answer = await asyncio.to_thread(input, "Allow this call? [y/N] ")
+                approve = answer.strip().lower() in ("y", "yes")
+                await store.decide_approval(call["id"], approve=approve)
+        await asyncio.sleep(0.3)
 
 
 async def _run(args: argparse.Namespace, dsn: str) -> None:
@@ -101,6 +151,8 @@ async def _run(args: argparse.Namespace, dsn: str) -> None:
                 print(run_id)
             case "cancel":
                 print(await store.cancel(args.run_id))
+            case "chat":
+                await _chat(store, args.agent, args.conversation)
             case "approvals":
                 print(json.dumps(await store.pending_approvals(), indent=2, default=str))
             case "approve" | "reject":
@@ -139,7 +191,7 @@ def main() -> None:
         sys.exit(f"Set {DSN_VARIABLE} to a PostgreSQL connection string.")
     try:
         asyncio.run(_run(args, dsn))
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):
         pass
     except (InvalidRunState, RequestKeyConflict, json.JSONDecodeError) as error:
         sys.exit(f"error: {error}")

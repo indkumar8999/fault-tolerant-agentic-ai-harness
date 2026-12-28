@@ -10,8 +10,8 @@ from typing import Any
 
 import anthropic
 
-from .agents import NOT_RETRYABLE, SYSTEM_PROMPT, as_text, check_budget, opening_message
-from .models import Finish, NeedsHuman, RetryLater, RunContext, StepStatus, ToolCall
+from .agents import NOT_RETRYABLE, SYSTEM_PROMPT, as_text, check_budget
+from .models import Finish, Message, NeedsHuman, RetryLater, RunContext, StepStatus, ToolCall
 
 CHEAPEST_MODEL = "claude-haiku-5-5"
 
@@ -71,7 +71,9 @@ class ClaudeAgent:
                 state = {"content": response.to_dict(mode="json")["content"]}
                 return ToolCall(calls[0].name, calls[0].input, state, tokens)
             case "end_turn":
-                return Finish({"answer": _text(response), "tokens": context.tokens_used + tokens})
+                state = {"content": response.to_dict(mode="json")["content"]}
+                result = {"answer": _text(response), "tokens": context.tokens_used + tokens}
+                return Finish(result, state, tokens)
             case reason:
                 raise _stopped(reason)
 
@@ -107,18 +109,25 @@ class ClaudeAgent:
 
 def _messages(context: RunContext) -> list[dict[str, Any]]:
     """Rebuild the conversation. Earlier messages must come out identical every time."""
-    messages: list[dict[str, Any]] = [{"role": "user", "content": opening_message(context)}]
-    for step in context.history:
+    messages: list[dict[str, Any]] = []
+    for step in context.transcript:
+        if isinstance(step, Message) and (step.role == "user" or not step.agent_state):
+            role = "user" if step.role == "user" else "assistant"
+            messages.append({"role": role, "content": step.text})
+            continue
         content = step.agent_state["content"]
-        if step.seq < context.compacted_at:
+        if step.history_changed:
             # Claude accepts a thinking block only after the exact history it was written for.
             content = [block for block in content if "thinking" not in block["type"]]
+        if isinstance(step, Message):
+            messages.append({"role": "assistant", "content": content or step.text})
+            continue
         call_id = next(block["id"] for block in content if block["type"] == "tool_use")
         result = {
             "type": "tool_result",
             "tool_use_id": call_id,
             "content": as_text(step.outcome),
-            "is_error": step.status is StepStatus.FAILED,
+            "is_error": step.status is not StepStatus.SUCCEEDED,
         }
         messages.append({"role": "assistant", "content": content})
         messages.append({"role": "user", "content": [result]})

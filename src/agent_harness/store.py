@@ -18,6 +18,7 @@ from psycopg_pool import AsyncConnectionPool
 from .compaction import CompactionRecord
 from .models import (
     CallOutcome,
+    Finish,
     Lease,
     LeaseLost,
     OutcomeKind,
@@ -25,6 +26,7 @@ from .models import (
     StepRecord,
     StepStatus,
     ToolCall,
+    Turn,
 )
 
 _SCHEMA_LOCK = 7_301_551
@@ -191,9 +193,12 @@ class Store:
             return await cur.fetchall()
 
     async def history(self, run_id: UUID) -> list[StepRecord]:
+        return (await self._histories([run_id]))[run_id]
+
+    async def _histories(self, run_ids: Sequence[UUID]) -> dict[UUID, list[StepRecord]]:
         async with self._pool.connection() as conn:
             cur = await conn.execute(
-                """SELECT s.seq, s.tool, s.arguments, s.status, s.outcome, s.tries,
+                """SELECT s.run_id, s.seq, s.tool, s.arguments, s.status, s.outcome, s.tries,
                           s.agent_state, s.tokens,
                           p.status AS approval,
                           extract(epoch FROM clock_timestamp() - a.started_at)::float8
@@ -205,18 +210,150 @@ class Store:
                        WHERE run_id = s.run_id AND seq = s.seq
                        ORDER BY attempt DESC LIMIT 1
                    ) a ON true
-                   WHERE s.run_id = %s ORDER BY s.seq""",
-                (run_id,),
+                   WHERE s.run_id = ANY(%s) ORDER BY s.seq""",
+                (list(run_ids),),
             )
             rows = await cur.fetchall()
-        return [StepRecord(**{**row, "status": StepStatus(row["status"])}) for row in rows]
+        histories: dict[UUID, list[StepRecord]] = {run_id: [] for run_id in run_ids}
+        for row in rows:
+            run_id, status = row.pop("run_id"), StepStatus(row.pop("status"))
+            histories[run_id].append(StepRecord(**row, status=status))
+        return histories
 
-    async def compactions(self, run_id: UUID) -> list[CompactionRecord]:
+    async def earlier_turns(self, conversation_id: UUID, before: int) -> list[Turn]:
+        """The conversation so far. Finished turns never change."""
         async with self._pool.connection() as conn:
             cur = await conn.execute(
-                """SELECT upto_seq, made_at_seq, strategy, summary, tokens
-                   FROM compactions WHERE run_id = %s ORDER BY id""",
-                (run_id,),
+                """SELECT id, input, status, result, reason, reply_state FROM runs
+                   WHERE conversation_id = %s AND turn < %s ORDER BY turn""",
+                (conversation_id, before),
+            )
+            rows = await cur.fetchall()
+        histories = await self._histories([row["id"] for row in rows])
+        return [
+            Turn(
+                run_id=row["id"],
+                input=row["input"],
+                status=RunStatus(row["status"]),
+                result=row["result"],
+                reason=row["reason"],
+                reply_state=row["reply_state"],
+                steps=tuple(histories[row["id"]]),
+            )
+            for row in rows
+        ]
+
+    # Conversations
+
+    async def create_conversation(self, agent: str, *, max_tokens: int = 1_000_000) -> UUID:
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                "INSERT INTO conversations (agent, max_tokens) VALUES (%s, %s) RETURNING id",
+                (agent, max_tokens),
+            )
+            return (await cur.fetchone())["id"]
+
+    async def get_conversation(self, conversation_id: UUID) -> dict[str, Any]:
+        async with self._pool.connection() as conn:
+            return await self._conversation(conn, conversation_id)
+
+    async def _conversation(
+        self, conn: AsyncConnection, conversation_id: UUID, lock: str = ""
+    ) -> dict[str, Any]:
+        cur = await conn.execute(
+            f"SELECT * FROM conversations WHERE id = %s {lock}", (conversation_id,)
+        )
+        row = await cur.fetchone()
+        if row is None:
+            raise NotFound(f"no conversation {conversation_id}")
+        cur = await conn.execute(
+            """SELECT (coalesce(sum(r.reply_tokens), 0)
+                   + coalesce(sum((SELECT sum(tokens) FROM steps WHERE run_id = r.id)), 0)
+                   + coalesce(sum((SELECT sum(tokens) FROM compactions WHERE run_id = r.id)), 0)
+                   )::bigint AS tokens_used
+               FROM runs r WHERE conversation_id = %s""",
+            (conversation_id,),
+        )
+        return {**row, **(await cur.fetchone())}
+
+    async def send_message(
+        self,
+        conversation_id: UUID,
+        text: str,
+        *,
+        request_key: str | None = None,
+        max_steps: int = 50,
+    ) -> UUID:
+        """Add a turn. It runs once every earlier turn has finished. Returns the run's id."""
+        key = f"conversation:{conversation_id}:{request_key}" if request_key else None
+        async with self._pool.connection() as conn:
+            # The lock gives messages that arrive together an order.
+            conversation = await self._conversation(conn, conversation_id, "FOR NO KEY UPDATE")
+            if key:
+                cur = await conn.execute(
+                    """SELECT id, input = %s::jsonb AND max_steps = %s AS same
+                       FROM runs WHERE request_key = %s""",
+                    (_json(text), max_steps, key),
+                )
+                if row := await cur.fetchone():
+                    if not row["same"]:
+                        raise RequestKeyConflict(request_key)
+                    return row["id"]
+            if conversation["status"] == "closed":
+                raise InvalidRunState("this conversation is closed")
+            if conversation["tokens_used"] >= conversation["max_tokens"]:
+                raise InvalidRunState(
+                    f"this conversation used its limit of {conversation['max_tokens']} tokens"
+                )
+            cur = await conn.execute(
+                """INSERT INTO runs (agent, input, request_key, max_steps, conversation_id, turn)
+                   SELECT %s, %s::jsonb, %s, %s, %s, coalesce(max(turn), 0) + 1
+                   FROM runs WHERE conversation_id = %s
+                   RETURNING id""",
+                (
+                    conversation["agent"],
+                    _json(text),
+                    key,
+                    max_steps,
+                    conversation_id,
+                    conversation_id,
+                ),
+            )
+            return (await cur.fetchone())["id"]
+
+    async def list_turns(
+        self, conversation_id: UUID, *, after: int = 0, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        async with self._pool.connection() as conn:
+            await self._conversation(conn, conversation_id)
+            cur = await conn.execute(
+                """SELECT * FROM runs WHERE conversation_id = %s AND turn > %s
+                   ORDER BY turn LIMIT %s""",
+                (conversation_id, after, limit),
+            )
+            return await cur.fetchall()
+
+    async def close_conversation(self, conversation_id: UUID) -> None:
+        """Refuse new messages. Turns that were already sent still finish."""
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                "UPDATE conversations SET status = 'closed' WHERE id = %s", (conversation_id,)
+            )
+            if cur.rowcount == 0:
+                raise NotFound(f"no conversation {conversation_id}")
+
+    async def compactions(
+        self, run_id: UUID, conversation_id: UUID | None = None
+    ) -> list[CompactionRecord]:
+        """Those made by one run, or by every turn of its conversation."""
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                """SELECT run_id, upto_seq, made_at_seq, pinned_seq, strategy, summary, tokens
+                   FROM compactions
+                   WHERE run_id = %(run)s OR run_id IN (
+                       SELECT id FROM runs WHERE conversation_id = %(conversation)s::uuid)
+                   ORDER BY id""",
+                {"run": run_id, "conversation": conversation_id},
             )
             return [CompactionRecord(**row) for row in await cur.fetchall()]
 
@@ -293,13 +430,20 @@ class Store:
                        lease_expires_at = now() + make_interval(secs => %s),
                        updated_at = now()
                    WHERE id = (
-                       SELECT id FROM runs
+                       SELECT id FROM runs r
                        WHERE agent = ANY(%s) AND (
                            (status IN ('queued', 'waiting') AND wake_at <= now())
                            OR (status = 'running' AND lease_expires_at < now()))
+                           -- One turn at a time, in order. Finished turns never reopen.
+                           AND NOT EXISTS (
+                               SELECT 1 FROM runs earlier
+                               WHERE earlier.conversation_id = r.conversation_id
+                                   AND earlier.turn < r.turn
+                                   AND earlier.status NOT IN ('succeeded', 'failed', 'cancelled'))
                        ORDER BY wake_at LIMIT 1
                        FOR UPDATE SKIP LOCKED)
-                   RETURNING id, lease_token, agent, input, max_steps, crashes, failures""",
+                   RETURNING id, lease_token, agent, input, max_steps, crashes, failures,
+                       conversation_id, turn""",
                 (owner, self.lease_seconds, list(agents)),
             )
             row = await cur.fetchone()
@@ -313,6 +457,8 @@ class Store:
             max_steps=row["max_steps"],
             crashes=row["crashes"],
             failures=row["failures"],
+            conversation_id=row["conversation_id"],
+            turn=row["turn"],
             deadline=sent + self.lease_seconds,
         )
 
@@ -362,12 +508,13 @@ class Store:
         async with self._fenced(lease) as (conn, _):
             await conn.execute(
                 """INSERT INTO compactions
-                       (run_id, upto_seq, made_at_seq, strategy, summary, tokens)
-                   VALUES (%s, %s, %s, %s, %s, %s)""",
+                       (run_id, upto_seq, made_at_seq, pinned_seq, strategy, summary, tokens)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s)""",
                 (
                     lease.run_id,
                     record.upto_seq,
                     record.made_at_seq,
+                    record.pinned_seq,
                     record.strategy,
                     _clean(record.summary),
                     record.tokens,
@@ -463,6 +610,14 @@ class Store:
         self, lease: Lease, status: RunStatus, *, result: Any = None, reason: str | None = None
     ) -> None:
         await self._leave_running(lease, status, result, reason)
+
+    async def succeed(self, lease: Lease, reply: Finish) -> None:
+        async with self._fenced(lease) as (conn, _):
+            await conn.execute(
+                "UPDATE runs SET reply_state = %s::json, reply_tokens = %s WHERE id = %s",
+                (json.dumps(reply.agent_state, allow_nan=False), reply.tokens, lease.run_id),
+            )
+            await self._set_stopped(conn, lease, RunStatus.SUCCEEDED, reply.result, None)
 
     async def _leave_running(
         self, lease: Lease, status: RunStatus, result: Any, reason: str | None

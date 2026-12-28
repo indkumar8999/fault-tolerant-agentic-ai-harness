@@ -2,6 +2,37 @@
 
 Newest first. Each entry says what was built, how it was checked, what broke, and what's next.
 
+## 2026-12-27: Conversations
+
+**Built**
+- Conversations, where each message is a run (`conversations` table, routes under `/conversations`)
+- One history across turns, with compaction and the list of past actions covering all of it
+- `agent-harness chat`, which asks before each call that needs approval
+
+**Checked:** 220 tests pass, 20 of them new. Five deliberate bugs are caught: turns running out of
+order, unlocked sending, losing the model's exact reply, hiding unfinished calls, and compacting the
+message being answered.
+
+**Live check** through the API with Gemini, using 8 requests and 4,560 tokens for 5 messages:
+- The worker was killed after the second message. A new one still knew the user's chosen name and the
+  counter's total.
+- A call was waiting for approval when the user typed "Yes, go ahead, I approve it." Nothing was
+  sent until the real approval. It was then sent once.
+
+**Found and fixed**
+- The first design had a separate messages table. Using the run itself removed a point where a crash
+  could separate a reply from its run.
+- The first tests missed the case where one long turn hides its own message. There is now a test.
+
+**Not tested yet:** conversations with the real Claude API
+and very long conversations. Each turn loads the whole saved history, which will get slower as it
+grows. The benchmarks haven't been rerun properly since compaction and conversations added a query
+to each step.
+
+**Next**
+1. Kubernetes as a test workload
+2. Publish to GitHub, with the tests running on each push
+
 ## 2026-12-27: Compaction
 
 **Built**

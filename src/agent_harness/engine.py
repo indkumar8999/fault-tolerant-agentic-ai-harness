@@ -18,6 +18,8 @@ from .compaction import (
     describe,
     find_strategy,
     plan,
+    timeline,
+    transcript,
     visible,
 )
 from .gateway import ToolGateway
@@ -35,6 +37,7 @@ from .models import (
     StepStatus,
     ToolCall,
     ToolSpec,
+    Turn,
 )
 from .policy import Action, Recovery, ToolPolicy, decide_recovery, visible_schema
 from .store import Store
@@ -72,6 +75,9 @@ class Engine:
         if lease.crashes > self.settings.max_crashes:
             await self.store.pause(lease, f"workers stopped {lease.crashes} times in a row")
             return
+        turns = []
+        if lease.conversation_id is not None:
+            turns = await self.store.earlier_turns(lease.conversation_id, lease.turn)
         while True:
             if await self.store.renew(lease):
                 await self.store.finish(lease, RunStatus.CANCELLED)
@@ -80,11 +86,11 @@ class Engine:
             if steps and steps[-1].status.is_open:
                 keep_going = await self._continue_step(lease, steps[-1])
             else:
-                keep_going = await self._decide(lease, steps)
+                keep_going = await self._decide(lease, steps, turns)
             if not keep_going:
                 return
 
-    async def _decide(self, lease: Lease, steps: list[StepRecord]) -> bool:
+    async def _decide(self, lease: Lease, steps: list[StepRecord], turns: list[Turn]) -> bool:
         await self._point("before_decision", lease)
         try:
             tools = await self._visible_tools()
@@ -97,7 +103,7 @@ class Engine:
             return False
         try:
             async with asyncio.timeout(self.settings.agent_timeout_seconds):
-                context = await self._context(lease, steps, tools)
+                context = await self._context(lease, steps, turns, tools)
             async with asyncio.timeout(self.settings.agent_timeout_seconds):
                 decision = await self.agents[lease.agent].next_step(context)
             if not isinstance(decision, Finish) and not (
@@ -125,7 +131,7 @@ class Engine:
         await self._point("decision_made", lease)
 
         if isinstance(decision, Finish):
-            await self.store.finish(lease, RunStatus.SUCCEEDED, result=decision.result)
+            await self.store.succeed(lease, decision)
             await self._point("run_finished", lease)
             return False
         if len(steps) >= lease.max_steps:
@@ -208,43 +214,66 @@ class Engine:
         return False
 
     async def _context(
-        self, lease: Lease, steps: list[StepRecord], tools: tuple[ToolSpec, ...]
+        self,
+        lease: Lease,
+        steps: list[StepRecord],
+        turns: list[Turn],
+        tools: tuple[ToolSpec, ...],
     ) -> RunContext:
         """Build what the agent sees, first compacting the history if it has grown too big."""
-        records = await self.store.compactions(lease.run_id) if steps else []
-        view = visible(steps, records)
+        entries = timeline(turns, lease.input, steps)
+        current = len(entries) - len(steps) - 1  # the message being answered
+        records = []
+        if len(entries) > 1:
+            records = await self.store.compactions(lease.run_id, lease.conversation_id)
+        view = visible(entries, records)
         settings = self.compaction.get(lease.agent, CompactionSettings())
         strategy = find_strategy(settings.strategy)
-        upto = plan(settings, view) if strategy else None
+        upto = plan(settings, view, current) if strategy else None
         if upto is not None:
-            start = len(view.hidden)
+            old = [position for position, _ in view.shown if position < upto]
             request = CompactionRequest(
                 lease.input,
-                view.summary,
-                tuple(steps[start:upto]),
+                "\n\n".join(
+                    text
+                    for text in (
+                        f"User message: {view.pinned.text}" if view.pinned else None,
+                        view.summary,
+                    )
+                    if text
+                )
+                or None,
+                tuple(entries[position] for position in old if position != current),
                 self.agents[lease.agent],
                 settings.options,
             )
             made = await strategy(request)
             await self._point("compaction_made", lease)
             record = CompactionRecord(
-                upto, len(steps), settings.strategy, made.summary, made.tokens
+                run_id=lease.run_id,
+                upto_seq=upto,
+                made_at_seq=len(entries),
+                pinned_seq=current if made.summary is not None and current < upto else None,
+                strategy=settings.strategy,
+                summary=made.summary,
+                tokens=made.tokens,
             )
             await self.store.save_compaction(lease, record)
             await self._point("compaction_saved", lease)
-            log.info("run %s: compacted steps before %d", lease.run_id, upto)
+            log.info("run %s: compacted %d entries", lease.run_id, len(old))
             records.append(record)
-            view = visible(steps, records)
-        spent = sum(step.tokens for step in steps) + sum(record.tokens for record in records)
+            view = visible(entries, records)
+        summary = describe(view, self.policies, self.default_policy)
         return RunContext(
             lease.run_id,
             lease.input,
-            view.steps,
-            tools,
-            describe(view, self.policies, self.default_policy),
+            history=tuple(entry for position, entry in view.shown if position > current),
+            tools=tools,
+            transcript=transcript(view, summary),
+            summary=summary,
             steps_taken=len(steps),
-            tokens_used=spent,
-            compacted_at=view.made_at_seq,
+            tokens_used=sum(step.tokens for step in steps)
+            + sum(record.tokens for record in records if record.run_id == lease.run_id),
         )
 
     async def _visible_tools(self) -> tuple[ToolSpec, ...]:

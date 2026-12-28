@@ -72,7 +72,7 @@ class SimulatedClaude:
         if isinstance(response, int):
             error = {"type": "error", "error": {"type": "test_error", "message": "injected"}}
             return httpx2.Response(response, json=error)
-        if response["stop_reason"] == "tool_use":
+        if response["stop_reason"] in ("tool_use", "end_turn"):
             said = {"role": "assistant", "content": response["content"]}
             self.expected_history = [*sent, as_text(said)]
         return httpx2.Response(200, json=response)

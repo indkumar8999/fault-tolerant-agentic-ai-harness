@@ -161,8 +161,8 @@ async def test_history_only_grows_between_compactions(run_agent):
     await run_agent(agent, "summarize")
     compared = 0
     for before, after in zip(agent.contexts, agent.contexts[1:], strict=False):
-        if before.compacted_at == after.compacted_at:
-            assert after.summary == before.summary
+        if before.summary == after.summary:
+            assert after.transcript[0] == before.transcript[0]
             assert [s.outcome for s in after.history][: len(before.history)] == [
                 s.outcome for s in before.history
             ]
@@ -197,7 +197,7 @@ async def test_summary_that_always_fails_pauses_the_run(store, run_agent):
 
 
 async def keep_a_note(request):
-    return Compacted(f"{request.options['prefix']}: {len(request.steps)} steps")
+    return Compacted(f"{request.options['prefix']}: {len(request.entries)} steps")
 
 
 async def test_custom_strategy_from_config(run_agent):
@@ -214,7 +214,9 @@ async def test_stale_worker_cannot_save_a_compaction(store):
     await asyncio.sleep(store.lease_seconds + 0.1)
     await store.claim("new", ["scripted"])
     with pytest.raises(LeaseLost):
-        await store.save_compaction(lease, CompactionRecord(1, 1, "drop_steps", "stale", 0))
+        await store.save_compaction(
+            lease, CompactionRecord(run_id, 1, 1, None, "drop_steps", "stale", 0)
+        )
     assert await store.compactions(run_id) == []
 
 

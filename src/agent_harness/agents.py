@@ -32,12 +32,6 @@ def check_budget(context: RunContext, limit: int) -> None:
         )
 
 
-def opening_message(context: RunContext) -> str:
-    """The task, followed by the summary if older steps were compacted."""
-    task = context.input if isinstance(context.input, str) else as_text(context.input)
-    return f"{task}\n\n{context.summary}" if context.summary else task
-
-
 class ScriptedAgent:
     """Follows the list of calls in the run's input. Free and repeatable, so tests use it.
 

@@ -1,10 +1,19 @@
 # Conversations: proposed design
 
-**Status:** proposed on 2026-12-27. Not built.
+**Status:** built on 2026-12-27, with the changes below.
 
-Today a run is one task and one final answer. This design lets a person send more messages to the
-same conversation. Model calls stay stateless: the conversation is saved history in PostgreSQL, and
-a worker resends it, compacted if needed, on every call.
+A run is one task and one final answer. A conversation lets a person send more messages with the
+earlier context kept. Model calls stay stateless: the conversation is saved history in PostgreSQL,
+and a worker resends it, compacted if needed, on every call.
+
+## What changed from the first design
+
+- **No messages table.** Each message starts a run, so the run's input is the message and its result
+  is the reply. Saving the reply and finishing the run are one commit, so neither can happen alone.
+- **A summary belongs to the run that made it**, and later turns find it through the conversation.
+- **The total token limit is checked when a message is sent.** Turns already sent can go past it by
+  up to their own run limits.
+- **The message being answered is never compacted**, even when its own steps are.
 
 ## The idea
 
@@ -19,7 +28,7 @@ sequenceDiagram
     participant W as Any free worker
     participant M as Model
     U->>A: Message to conversation 123
-    A->>DB: Save message and queue a run
+    A->>DB: Save the message as a queued run
     A-->>U: 202 Accepted
     W->>DB: Claim the run, load the history
     W->>M: Summary, recent history, new message
@@ -35,10 +44,9 @@ ordinary run.
 
 | Table | Change |
 |---|---|
-| `conversations` | New: `id`, `agent`, `status`, `created_at` |
-| `messages` | New: `conversation_id`, `position`, `role`, `content`, `run_id`, and a unique client key |
-| `runs` | Add `conversation_id`, empty for one-off tasks |
-| `compactions` | Belong to a conversation when there is one, so a summary carries over between turns |
+| `conversations` | New: `id`, `agent`, `status`, `max_tokens`, `created_at` |
+| `runs` | Added `conversation_id`, `turn`, and the model's exact reply, `reply_state` |
+| `compactions` | Positions now count messages as well as steps |
 
 ## API
 
@@ -46,23 +54,24 @@ ordinary run.
 |---|---|
 | `POST /conversations` | Start one with an agent |
 | `POST /conversations/{id}/messages` | Send a message; `Idempotency-Key` makes repeating it safe |
-| `GET /conversations/{id}/messages?after=N` | Read messages after a position |
+| `GET /conversations/{id}/messages?after=N` | Read turns after turn `N`, each with its reply |
+| `GET /conversations/{id}` | Status and tokens used |
 | `POST /conversations/{id}/close` | Stop accepting messages |
 
 Polling comes first because it always works after a disconnect. Live streaming can be added on top.
 
-## Decisions to make
+## Decisions
 
 **1. A message arrives while the agent is still working**
 
 | Option | Effect |
 |---|---|
-| **Queue it (recommended first)** | Runs after the current turn. Simple and predictable |
+| **Queue it (chosen)** | Runs after the current turn. Simple and predictable |
 | Add it to the current turn | The agent sees it at the next step. Better for "stop, use the other file", and a good second version |
 | Cancel and restart | Can leave work half done |
 
-Only one run per conversation may be active, which a unique index in PostgreSQL can enforce. Two
-workers could otherwise both reply.
+A run can only be claimed once every earlier turn has finished. A unique index in PostgreSQL also
+makes two running turns in one conversation impossible.
 
 **2. The conversation is paused for approval.** New messages wait in the queue. They must not count as
 an approval, even if one says "yes, go ahead": approval stays an explicit action on one exact call.
@@ -72,7 +81,7 @@ Tool calls from earlier turns stay in the runtime's own list of actions, so a ne
 was already done.
 
 **4. Limits.** Step and token limits apply to each turn, plus a total token limit for the
-conversation, so a long chat can't spend without end.
+conversation.
 
 **5. Changing model midway.** Not at first. Gemini and Claude save replies in different formats. The
 simple way later is to compact everything into a plain-text summary and continue from that.
@@ -85,11 +94,11 @@ simple way later is to compact everything into a plain-text summary and continue
 | Start a new run with the old answer pasted in | Loses tool results and the list of past actions |
 | Let the model provider store the conversation | Ties history and recovery to one provider |
 
-## How we'd test it
+## How it's tested
 
-- Kill the worker at each point between saving the message and saving the reply: one reply, no
-  duplicate actions.
+- Crash the worker at each point of a later turn: one reply, no duplicate actions.
 - Send the same message twice: one turn.
 - Send several messages at once: they run one at a time, in order.
 - Send a message while an approval is waiting: the call stays unapproved.
-- Compact in one turn and crash in the next: the summary is reused.
+- Compact over many turns: every message is shown or summarised, and every action is listed.
+- Cancel a turn with an unfinished call: later turns are told whether it may have worked.

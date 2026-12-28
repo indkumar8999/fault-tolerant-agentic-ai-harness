@@ -12,8 +12,17 @@ from typing import Any
 
 import httpx2
 
-from .agents import NOT_RETRYABLE, SYSTEM_PROMPT, as_text, check_budget, opening_message
-from .models import Finish, NeedsHuman, RetryLater, RunContext, StepStatus, ToolCall, ToolSpec
+from .agents import NOT_RETRYABLE, SYSTEM_PROMPT, as_text, check_budget
+from .models import (
+    Finish,
+    Message,
+    NeedsHuman,
+    RetryLater,
+    RunContext,
+    StepStatus,
+    ToolCall,
+    ToolSpec,
+)
 
 DAILY_QUOTA_RETRY_SECONDS = 3600
 DEFAULT_RETRY_SECONDS = 30  # Gemini sometimes sends a 429 without saying how long to wait
@@ -58,7 +67,8 @@ class ChatAgent:
             return ToolCall(first["function"]["name"], arguments, state, tokens)
         if not message.get("content"):
             raise RuntimeError("the model gave an empty reply")
-        return Finish({"answer": message["content"], "tokens": context.tokens_used + tokens})
+        result = {"answer": message["content"], "tokens": context.tokens_used + tokens}
+        return Finish(result, {"message": message}, tokens)
 
     async def complete(self, system: str, text: str) -> tuple[str, int]:
         messages = [{"role": "system", "content": system}, {"role": "user", "content": text}]
@@ -107,13 +117,18 @@ class ChatAgent:
 
     def _messages(self, context: RunContext) -> list[dict[str, Any]]:
         """Rebuild the conversation. Earlier messages must come out identical every time."""
-        messages = [
-            {"role": "system", "content": self._system},
-            {"role": "user", "content": opening_message(context)},
-        ]
-        for step in context.history:
+        messages = [{"role": "system", "content": self._system}]
+        for step in context.transcript:
+            if isinstance(step, Message):
+                if step.role == "user":
+                    messages.append({"role": "user", "content": step.text})
+                elif step.agent_state:
+                    messages.append(step.agent_state["message"])
+                else:
+                    messages.append({"role": "assistant", "content": step.text})
+                continue
             said = step.agent_state["message"]
-            failed = step.status is StepStatus.FAILED
+            failed = step.status is not StepStatus.SUCCEEDED
             result = {
                 "role": "tool",
                 "tool_call_id": said["tool_calls"][0]["id"],

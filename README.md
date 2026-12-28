@@ -4,7 +4,7 @@ A runtime that keeps AI agents running correctly when things fail. Bring an agen
 server. The harness saves every step, recovers from crashes, and never blindly repeats an action
 that might already have happened.
 
-**Status:** the runtime, HTTP API, approvals, a generic MCP server, two LLM agents and the crash
+**Status:** the runtime, HTTP API, approvals, conversations, a generic MCP server, two LLM agents and the crash
 tests work. The Gemini agent has completed live runs. The Claude agent has only been tested against
 a simulated API.
 
@@ -109,6 +109,23 @@ pauses before its next model call, so the last call can go a little over.
 A run also pauses, keeping its progress, if the key is missing or rejected. Fix the key, restart
 the worker, and use `agent-harness resolve RUN_ID retry`.
 
+## Have a conversation
+
+A run is one task. A conversation is a series of messages where each reply knows what came before.
+With a worker running:
+
+```bash
+agent-harness chat gemini
+```
+
+Leave with Ctrl-D, and continue later with `agent-harness chat --conversation ID`.
+
+Each message becomes a run, so crashes, retries, approvals and compaction work the same way.
+Messages are answered one at a time, in order. Typing "yes" in the chat never approves a call:
+approval is always a separate answer about one exact call.
+
+See [the design](docs/CONVERSATIONS.md) for details.
+
 ## Keep long runs affordable
 
 Every step resends the run's history to the model, so long runs get slow and expensive. Compaction
@@ -171,6 +188,10 @@ It listens on `127.0.0.1:8000`, with interactive docs at `/docs`. Send the token
 | `POST /runs` | Queue a run; an `Idempotency-Key` header makes repeating it safe |
 | `GET /runs`, `GET /runs/{id}`, `GET /runs/{id}/steps` | List and inspect runs |
 | `GET /runs/{id}/compactions` | When the history was shortened, and what replaced it |
+| `POST /conversations` | Start a conversation with an agent |
+| `POST /conversations/{id}/messages` | Send a message; takes an `Idempotency-Key` too |
+| `GET /conversations/{id}/messages?after=N` | Read turns after turn `N`, each with its reply |
+| `GET /conversations/{id}`, `POST /conversations/{id}/close` | See token use, or stop new messages |
 | `GET /approvals` | Calls waiting for a person |
 | `POST /approvals/{id}` | `{"decision": "approve"}` or `"reject"`, with an optional `note` |
 | `POST /runs/{id}/resolve` | Settle a call whose outcome is unclear, or restart a paused run |
@@ -212,6 +233,7 @@ independent, so these can run at the same time in separate terminals:
 | `test_chat.py` | The OpenAI-style agent used for Gemini, with a simulated API |
 | `test_approvals.py`, `test_api.py` | Approvals through crashes and races, and the HTTP API |
 | `test_compaction.py` | Each strategy, with crashes, failed summaries and spending limits |
+| `test_conversations.py` | Order, duplicates, crashes, approvals and compaction across turns |
 | `test_crashes.py` | Real workers killed or frozen at each point, for each kind of tool |
 | `test_chaos.py` | Several workers under random faults, with fixed seeds |
 
@@ -231,5 +253,5 @@ See the [benchmarks](docs/BENCHMARKS.md) for the method and its limits.
 ## Project logs
 
 - [Decision log](docs/DECISIONS.md): what was chosen, why, and what else was considered
-- [Conversations](docs/CONVERSATIONS.md): the proposed design for follow-up messages
+- [Conversations](docs/CONVERSATIONS.md): how follow-up messages work
 - [Build log](docs/BUILD_LOG.md): what was built, what broke, and what's next

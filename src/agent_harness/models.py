@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 from uuid import UUID
 
 
@@ -47,6 +47,8 @@ class Finish:
     """An agent's decision that the run is complete."""
 
     result: Any = None
+    agent_state: Any = None  # the exact reply, for later turns of a conversation. Must be JSON.
+    tokens: int = 0
 
 
 @dataclass(frozen=True)
@@ -61,6 +63,20 @@ class StepRecord:
     agent_state: Any = None
     approval: str | None = None  # "pending", "approved", "rejected", or None if never asked
     tokens: int = 0
+    history_changed: bool = False  # decided before the latest compaction
+
+
+@dataclass(frozen=True)
+class Message:
+    """Something the user or the agent said."""
+
+    role: Literal["user", "agent"]
+    text: str
+    agent_state: Any = None
+    history_changed: bool = False
+
+
+Entry = Message | StepRecord
 
 
 @dataclass(frozen=True)
@@ -76,18 +92,18 @@ class ToolSpec:
 class RunContext:
     """Everything an agent may use to choose the next step.
 
-    After compaction, `history` holds only the steps that are still visible, and `summary` stands
-    for the rest.
+    `transcript` is what to show a model, in order: messages and steps, including earlier turns of
+    the conversation. It is already compacted, and starts with a user message.
     """
 
     run_id: UUID
     input: Any
-    history: tuple[StepRecord, ...]
+    history: tuple[StepRecord, ...]  # this run's visible steps
     tools: tuple[ToolSpec, ...] = ()
-    summary: str | None = None
+    transcript: tuple[Entry, ...] = ()
+    summary: str | None = None  # already part of the transcript
     steps_taken: int = 0  # including hidden steps
-    tokens_used: int = 0  # including hidden steps and the cost of compaction
-    compacted_at: int = 0  # steps before this were decided when the history looked different
+    tokens_used: int = 0  # by this run, including hidden steps and the cost of compaction
 
 
 class NeedsHuman(Exception):
@@ -107,6 +123,19 @@ class RetryLater(Exception):
 
 class Agent(Protocol):
     async def next_step(self, context: RunContext) -> ToolCall | Finish: ...
+
+
+@dataclass(frozen=True)
+class Turn:
+    """A finished turn of a conversation."""
+
+    run_id: UUID
+    input: Any
+    status: RunStatus
+    result: Any
+    reason: str | None
+    reply_state: Any
+    steps: tuple[StepRecord, ...]
 
 
 class OutcomeKind(StrEnum):
@@ -135,6 +164,8 @@ class Lease:
     max_steps: int
     crashes: int
     failures: int
+    conversation_id: UUID | None
+    turn: int | None
     deadline: float  # time.monotonic() value after which another worker may take over
 
     def ensure_live(self) -> None:

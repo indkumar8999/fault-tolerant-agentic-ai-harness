@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
+from .compaction import reply_text
 from .models import RunStatus, StepStatus
 from .store import InvalidRunState, NotFound, RequestKeyConflict, Store
 
@@ -29,6 +30,20 @@ class NewRun(BaseModel):
 
     agent: str
     input: Any
+    max_steps: int = Field(default=50, ge=1, le=1000)
+
+
+class NewConversation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agent: str
+    max_tokens: int = Field(default=1_000_000, ge=1)
+
+
+class NewMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1, max_length=100_000)
     max_steps: int = Field(default=50, ge=1, le=1000)
 
 
@@ -52,8 +67,30 @@ class Run(BaseModel):
     status: RunStatus
     reason: str | None
     result: Any
+    conversation_id: UUID | None
+    turn: int | None
     created_at: datetime
     updated_at: datetime
+
+
+class Conversation(BaseModel):
+    id: UUID
+    agent: str
+    status: Literal["open", "closed"]
+    max_tokens: int
+    tokens_used: int
+    created_at: datetime
+
+
+class ConversationTurn(BaseModel):
+    """One message and the reply to it. Use `run_id` with the /runs routes."""
+
+    turn: int
+    run_id: UUID
+    message: str
+    status: RunStatus
+    reply: str | None
+    reason: str | None
 
 
 class Approval(BaseModel):
@@ -95,6 +132,18 @@ class Compaction(BaseModel):
     tokens: int
 
 
+def as_turn(run: dict[str, Any]) -> dict[str, Any]:
+    done = run["status"] == RunStatus.SUCCEEDED
+    return {
+        "turn": run["turn"],
+        "run_id": run["id"],
+        "message": run["input"],
+        "status": run["status"],
+        "reply": reply_text(run["result"]) if done else None,
+        "reason": run["reason"],
+    }
+
+
 def create_app(store: Store, *, agents: Collection[str], token: str) -> FastAPI:
     """`agents` are the names workers know. A run for any other would wait forever."""
     if not token:
@@ -118,6 +167,10 @@ def create_app(store: Store, *, agents: Collection[str], token: str) -> FastAPI:
     async def conflict(_: Request, error: InvalidRunState) -> JSONResponse:
         return JSONResponse({"detail": str(error)}, 409)
 
+    def check_agent(name: str) -> None:
+        if name not in agents:
+            raise HTTPException(422, f"unknown agent {name!r}; choose from {sorted(agents)}")
+
     async def detail(run_id: UUID) -> dict[str, Any]:
         run = await store.get_run(run_id)
         pending = await store.pending_approvals(run_id)
@@ -136,8 +189,7 @@ def create_app(store: Store, *, agents: Collection[str], token: str) -> FastAPI:
         run: NewRun, idempotency_key: Annotated[str | None, Header(max_length=200)] = None
     ) -> Any:
         """Queue a run. Send an Idempotency-Key header to make repeating the request safe."""
-        if run.agent not in agents:
-            raise HTTPException(422, f"unknown agent {run.agent!r}; choose from {sorted(agents)}")
+        check_agent(run.agent)
         try:
             run_id = await store.submit(
                 run.agent, run.input, request_key=idempotency_key, max_steps=run.max_steps
@@ -180,6 +232,60 @@ def create_app(store: Store, *, agents: Collection[str], token: str) -> FastAPI:
         """When the history shown to the model was shortened, and what replaced it."""
         await store.get_run(run_id)
         return [asdict(record) for record in await store.compactions(run_id)]
+
+    @app.post("/conversations", status_code=201, response_model=Conversation, **secured)
+    async def start_conversation(new: NewConversation) -> Any:
+        check_agent(new.agent)
+        return await store.get_conversation(
+            await store.create_conversation(new.agent, max_tokens=new.max_tokens)
+        )
+
+    @app.get("/conversations/{conversation_id}", response_model=Conversation, **secured)
+    async def get_conversation(conversation_id: UUID) -> Any:
+        return await store.get_conversation(conversation_id)
+
+    @app.post(
+        "/conversations/{conversation_id}/messages",
+        status_code=202,
+        response_model=ConversationTurn,
+        **secured,
+    )
+    async def send_message(
+        conversation_id: UUID,
+        message: NewMessage,
+        idempotency_key: Annotated[str | None, Header(max_length=200)] = None,
+    ) -> Any:
+        """Add a message. It is answered once every earlier turn has finished."""
+        try:
+            run_id = await store.send_message(
+                conversation_id,
+                message.text,
+                request_key=idempotency_key,
+                max_steps=message.max_steps,
+            )
+        except RequestKeyConflict as error:
+            raise HTTPException(409, "this key was used for a different message") from error
+        return as_turn(await store.get_run(run_id))
+
+    @app.get(
+        "/conversations/{conversation_id}/messages",
+        response_model=list[ConversationTurn],
+        **secured,
+    )
+    async def list_messages(
+        conversation_id: UUID,
+        after: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    ) -> Any:
+        """Turns in order, starting after a turn number."""
+        turns = await store.list_turns(conversation_id, after=after, limit=limit)
+        return [as_turn(turn) for turn in turns]
+
+    @app.post("/conversations/{conversation_id}/close", response_model=Conversation, **secured)
+    async def close_conversation(conversation_id: UUID) -> Any:
+        """Refuse new messages. Turns already sent still finish."""
+        await store.close_conversation(conversation_id)
+        return await store.get_conversation(conversation_id)
 
     @app.get("/approvals", response_model=list[Approval], **secured)
     async def list_approvals() -> Any:

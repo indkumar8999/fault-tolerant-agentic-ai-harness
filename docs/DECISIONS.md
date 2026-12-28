@@ -225,3 +225,22 @@ step.
 **Why:** In the live comparison it kept every fact the task needed and used 30% fewer tokens than no
 compaction. `drop_steps` had to keep reading the same records again. See the build log.
 **Watch for:** That was one task and one run each, so it is a hint and not proof.
+
+## 34. A turn of a conversation is a run (2026-12-27)
+
+**Decision:** Store no separate messages. A turn's message is the run's input and its reply is the
+run's result.
+**Why:** Leases, crash recovery, approvals and limits apply unchanged, and the reply is saved in the
+same commit that finishes the run.
+**Instead of:** The messages table in the first design, which would have needed keeping in step.
+
+## 35. One turn at a time, in order (2026-12-27)
+
+**Decision:** A turn can't start until every earlier one has finished, failed or been cancelled.
+**Why:** Each reply depends on the one before it.
+**Cost:** A turn waiting for approval holds up the rest of its conversation, but no other.
+
+## 36. Chat text is never an approval (2026-12-27)
+
+**Decision:** Only an explicit answer to one exact call approves it. Messages sent meanwhile wait.
+**Why:** "Yes, go ahead" doesn't say what is being approved, and a model shouldn't interpret it.
