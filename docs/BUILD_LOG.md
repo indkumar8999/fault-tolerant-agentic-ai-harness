@@ -2,6 +2,14 @@
 
 Newest first. Each entry says what was built, how it was checked, what broke, and what's next.
 
+## 2026-12-28: Pictures in the README
+
+**Built:** a highlights section with four screenshots of the chat page. A script stood in for the
+model. The crashes were real: a worker was killed with `SIGKILL` during two tool calls.
+
+**Found and fixed:** a call whose worker had died was labelled "Running" while the page asked whether
+it had worked. It now says "Outcome unclear".
+
 ## 2026-12-28: Chat page without a token
 
 **Built:** `agent-harness api --no-token`, so the chat page opens straight away on your own machine.

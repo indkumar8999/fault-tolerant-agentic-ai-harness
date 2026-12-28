@@ -4,9 +4,50 @@ A runtime that keeps AI agents running correctly when things fail. Bring an agen
 server. The harness saves every step, recovers from crashes, and never blindly repeats an action
 that might already have happened.
 
-**Status:** the runtime, HTTP API, approvals, conversations, a generic MCP server, two LLM agents and the crash
-tests work. The Gemini agent has completed live runs. The Claude agent has only been tested against
-a simulated API.
+**Status:** everything below works. The Gemini agent has completed live runs. The Claude agent has only
+been tested against a simulated API.
+
+## Highlights
+
+- **Survives crashes.** If a worker dies, another continues from the last saved step.
+- **No blind retries.** Each tool has a recovery policy, so an action isn't repeated just because
+  its answer was lost.
+- **Asks before risky calls.** A person approves or rejects the exact call.
+- **Holds conversations.** Follow-up messages get the same crash protection as single tasks.
+- **Keeps long histories affordable.** Older steps are shortened for the model, and never deleted.
+- **Works with your agent and tools.** Any agent with one method, and any MCP server.
+- **Easy to run.** Workers and one PostgreSQL database, with a CLI, an HTTP API and a chat page.
+
+### A crash that doesn't count twice
+
+The worker was killed after adding 42 signups but before saving the answer. Another worker tried
+again with the same key, so the total is 42 and not 84.
+
+![A tool call with two attempts, "Outcome unclear, then Done", and a total of 42](docs/images/crash-recovery.png)
+
+### It asks when it can't know
+
+This worker was killed while sending a message. Sending can't be safely repeated or checked, so the
+harness stops and asks instead of guessing.
+
+![The page asks "Did send_message work?" and offers It worked, It didn't work and Try again](docs/images/unclear-outcome.png)
+
+### Approval before risky calls
+
+The agent can read freely, but this call waits until a person has seen exactly what will be sent.
+
+![A send_message call waiting, with its text and Approve and Reject buttons](docs/images/approval.png)
+
+### Long conversations, shortened for the model
+
+When the history gets long, the model gets a summary. You can see what it was told, and the full
+history stays in the database.
+
+![A conversation in dark mode, showing the summary that replaced older history](docs/images/compaction.png)
+
+*In these pictures a script stands in for the model, so they cost nothing to make, and history is
+shortened much earlier than usual. The harness, the database, the tool server and the killed worker
+are real.*
 
 ## How it works
 

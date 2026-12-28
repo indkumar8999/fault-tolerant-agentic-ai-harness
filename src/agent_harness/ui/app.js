@@ -89,9 +89,10 @@ function expandable(key, summary, ...inside) {
 }
 
 function drawStep(turn, step) {
+  const lost = turn.status === "paused" && step.status === "started";  // its worker died mid-call
   const status = step.approval === "rejected" ? badge("failed", "Rejected")
-    : step.approval === "pending" ? badge("paused", "Waiting for approval") : badge(step.status);
-  const tries = step.attempts.map((a) => LABELS[a.status] || a.status).join(", then ");
+    : step.approval === "pending" ? badge("paused", "Waiting for approval") : badge(lost ? "unknown" : step.status);
+  const tries = step.attempts.map((a) => LABELS[lost && a.status === "started" ? "unknown" : a.status] || a.status).join(", then ");
   const done = ["succeeded", "failed"].includes(step.status);
   return expandable(`${turn.run_id}:${step.seq}`,
     [el("code", { text: step.tool }), el("span", { class: "preview", text: JSON.stringify(step.arguments) }), status],
