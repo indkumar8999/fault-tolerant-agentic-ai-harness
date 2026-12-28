@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -30,6 +31,16 @@ class ToolPolicy(BaseModel):
         if self.recovery is Recovery.CHECKABLE and not (self.check_tool and self.key_argument):
             raise ValueError("a checkable tool needs both check_tool and key_argument")
         return self
+
+
+def visible_schema(schema: dict[str, Any], policy: ToolPolicy) -> dict[str, Any]:
+    """A tool's input schema without the key argument, which only the runtime may fill in."""
+    hidden = policy.key_argument
+    if hidden is None:
+        return schema
+    properties = {name: s for name, s in schema.get("properties", {}).items() if name != hidden}
+    required = [name for name in schema.get("required", []) if name != hidden]
+    return {**schema, "properties": properties, "required": required}
 
 
 class Check(StrEnum):

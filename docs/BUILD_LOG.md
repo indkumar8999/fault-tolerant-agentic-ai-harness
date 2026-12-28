@@ -2,6 +2,29 @@
 
 Newest first. Each entry says what was built, how it was checked, what broke, and what's next.
 
+## 2026-12-27: Claude agent
+
+**Built**
+- Claude agent on Haiku 5.5, with a token limit per run (`claude.py`)
+- `agent_state`, tool listing and `NeedsHuman` in the runtime, usable by any agent
+- Options for agents in `harness.yaml`
+
+**Checked:** 128 tests pass. The 16 new Claude tests use the real SDK with a simulated API that
+rejects an edited conversation. Three deliberate bugs were all caught: dropping thinking blocks,
+storing the reply as `jsonb`, and showing the model the idempotency key.
+
+**Found and fixed**
+- With no credentials, the SDK raises a plain `TypeError`, which would have been retried and then
+  failed the run. It now pauses with a clear message.
+- The first `jsonb` test proved nothing, because its keys were already in the order `jsonb` uses.
+
+**Not tested yet:** the real Claude API, because no credentials were set up. That means real cost,
+cache hits and how well Haiku chooses tools are all unknown.
+
+**Next**
+1. A first live run with a small task, recording its tokens and cost
+2. The HTTP API, with approval before risky calls
+
 ## 2026-12-27: Stage 1, the runtime
 
 **Built**

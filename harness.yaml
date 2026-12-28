@@ -8,6 +8,12 @@ tool_server:
 
 agents:
   scripted: agent_harness.agents:ScriptedAgent
+  claude:
+    factory: agent_harness.claude:ClaudeAgent
+    options:
+      model: claude-haiku-5-5  # the cheapest Claude model
+      effort: low
+      max_run_tokens: 300000  # pause a run that uses more than this
 
 lease_seconds: 15
 concurrency: 4

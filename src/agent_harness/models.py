@@ -37,6 +37,8 @@ class ToolCall:
 
     tool: str
     arguments: dict[str, Any] = field(default_factory=dict)
+    # Anything the agent needs back, unchanged, to continue from this step. Must be JSON.
+    agent_state: Any = None
 
 
 @dataclass(frozen=True)
@@ -55,6 +57,16 @@ class StepRecord:
     outcome: Any
     tries: int  # attempts since the decision, or since a human asked for a retry
     seconds_since_start: float | None  # age of the latest attempt, by the database clock
+    agent_state: Any = None
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    """A tool as an agent sees it."""
+
+    name: str
+    description: str
+    input_schema: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -64,6 +76,11 @@ class RunContext:
     run_id: UUID
     input: Any
     history: tuple[StepRecord, ...]
+    tools: tuple[ToolSpec, ...] = ()
+
+
+class NeedsHuman(Exception):
+    """Raised by an agent when trying again can't help. Pauses the run instead of failing it."""
 
 
 class Agent(Protocol):

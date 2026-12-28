@@ -123,6 +123,9 @@ class FaultyGateway:
         await asyncio.sleep(random.uniform(0.05, 0.6))
         await self.inner.call(tool, arguments, key, policy)
 
+    async def list_tools(self):
+        return await self.inner.list_tools()
+
     async def check(self, key, policy):
         return await self.inner.check(key, policy)
 

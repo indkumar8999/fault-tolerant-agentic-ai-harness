@@ -10,7 +10,7 @@ from typing import Any, Protocol
 
 from mcp import Client, ConnectionClosedError, MCPError, StdioServerParameters
 
-from .models import CallOutcome, OutcomeKind
+from .models import CallOutcome, OutcomeKind, ToolSpec
 from .policy import Check, ToolPolicy
 
 log = logging.getLogger(__name__)
@@ -20,6 +20,10 @@ _REJECTED = (-32601, -32602)  # method not found, invalid params
 
 
 class ToolGateway(Protocol):
+    async def list_tools(self) -> tuple[ToolSpec, ...]:
+        """List the tools on offer. Raises if the server can't be reached."""
+        ...
+
     async def call(
         self,
         tool: str,
@@ -43,7 +47,7 @@ class ToolGateway(Protocol):
 @dataclass
 class _Connection:
     client: Client
-    tools: frozenset[str]
+    tools: dict[str, ToolSpec]
     stop: asyncio.Event
 
 
@@ -69,6 +73,10 @@ class McpGateway:
             _, stuck = await asyncio.wait(self._owners, timeout=10)
             for task in stuck:
                 task.cancel()
+
+    async def list_tools(self) -> tuple[ToolSpec, ...]:
+        connection = await self._connect()
+        return tuple(spec for _, spec in sorted(connection.tools.items()))
 
     async def call(
         self,
@@ -139,14 +147,16 @@ class McpGateway:
         connection = None
         try:
             async with Client(self._server) as client:
-                tools, cursor = set(), None
+                tools, cursor = {}, None
                 while True:
                     page = await client.list_tools(cursor=cursor)
-                    tools.update(tool.name for tool in page.tools)
+                    for tool in page.tools:
+                        spec = ToolSpec(tool.name, tool.description or "", tool.input_schema)
+                        tools[tool.name] = spec
                     cursor = page.next_cursor
                     if not cursor:
                         break
-                connection = _Connection(client, frozenset(tools), asyncio.Event())
+                connection = _Connection(client, tools, asyncio.Event())
                 if not ready.done():
                     ready.set_result(connection)
                 await connection.stop.wait()

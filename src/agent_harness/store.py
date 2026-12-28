@@ -121,7 +121,7 @@ class Store:
     async def history(self, run_id: UUID) -> list[StepRecord]:
         async with self._pool.connection() as conn:
             cur = await conn.execute(
-                """SELECT s.seq, s.tool, s.arguments, s.status, s.outcome, s.tries,
+                """SELECT s.seq, s.tool, s.arguments, s.status, s.outcome, s.tries, s.agent_state,
                           extract(epoch FROM clock_timestamp() - a.started_at)::float8
                               AS seconds_since_start
                    FROM steps s
@@ -253,8 +253,15 @@ class Store:
     async def save_decision(self, lease: Lease, seq: int, call: ToolCall) -> None:
         async with self._fenced(lease) as (conn, _):
             await conn.execute(
-                "INSERT INTO steps (run_id, seq, tool, arguments) VALUES (%s, %s, %s, %s::jsonb)",
-                (lease.run_id, seq, _clean(call.tool), _json(call.arguments)),
+                """INSERT INTO steps (run_id, seq, tool, arguments, agent_state)
+                   VALUES (%s, %s, %s, %s::jsonb, %s::json)""",
+                (
+                    lease.run_id,
+                    seq,
+                    _clean(call.tool),
+                    _json(call.arguments),
+                    json.dumps(call.agent_state, allow_nan=False),
+                ),
             )
             await self._mark_progress(conn, lease)
 

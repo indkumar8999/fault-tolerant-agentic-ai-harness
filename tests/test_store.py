@@ -1,5 +1,6 @@
 import asyncio
 
+import psycopg
 import pytest
 
 from agent_harness.models import CallOutcome, LeaseLost, OutcomeKind, RunStatus, ToolCall
@@ -79,3 +80,14 @@ async def test_cancel(store):
     lease = await store.claim("w", ["scripted"])
     assert await store.cancel(running) == "running"
     assert await store.renew(lease) is True
+
+
+async def test_migrate_upgrades_a_stage_1_database(store, dsn):
+    async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as conn:
+        await conn.execute("ALTER TABLE steps DROP COLUMN agent_state")
+    await store.migrate()
+    await store.submit("scripted", {})
+    lease = await store.claim("w", ["scripted"])
+    await store.save_decision(lease, 0, ToolCall("t", {}, {"any": "state"}))
+    (step,) = await store.history(lease.run_id)
+    assert step.agent_state == {"any": "state"}

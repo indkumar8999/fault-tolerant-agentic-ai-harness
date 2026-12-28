@@ -49,3 +49,6 @@ CREATE TABLE IF NOT EXISTS attempts (
     PRIMARY KEY (run_id, seq, attempt),
     FOREIGN KEY (run_id, seq) REFERENCES steps (run_id, seq) ON DELETE CASCADE
 );
+
+-- json, not jsonb: jsonb reorders keys, and an agent must get back exactly what it saved.
+ALTER TABLE steps ADD COLUMN IF NOT EXISTS agent_state json;

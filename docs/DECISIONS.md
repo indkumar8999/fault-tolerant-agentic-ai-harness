@@ -75,3 +75,38 @@ an earlier attempt was unclear, the outcome says so.
 worker. The CLI covers submitting, inspecting and resolving runs.
 **Why:** Recovery had to be proven first. Schema changes also have no migration tool yet:
 `migrate` only creates missing tables.
+
+## 12. Claude Haiku 5.5 at low effort (2026-12-27)
+
+**Decision:** The built-in LLM agent uses `claude-haiku-5-5`, with prompt caching on.
+**Why:** The owner asked for the least costly model. At $0.10 / $0.50 per million tokens, it costs a
+tenth of the next cheapest current model, Haiku 4.5 ($1 / $5).
+**Watch for:** Prompts over 100,000 tokens cost five times as much. If Haiku makes poor choices on
+real tasks, try a higher effort before a bigger model. Both are set in `harness.yaml`.
+
+## 13. Save the model's exact reply with its decision (2026-12-27)
+
+**Decision:** A decision can carry `agent_state`, saved in the same commit and returned unchanged.
+The Claude agent keeps Claude's full reply there.
+**Why:** Claude needs its thinking blocks and tool call back unmodified, so a new worker can't
+continue the conversation from the tool name and arguments alone.
+**Detail:** The column is `json`, not `jsonb`, because `jsonb` reorders keys.
+
+## 14. One tool call per step (2026-12-27)
+
+**Decision:** Turn off Claude's parallel tool calls.
+**Why:** Each step has one decision, one intent and one outcome, which keeps recovery simple.
+**Cost:** More model calls for tasks that could run tools side by side.
+
+## 15. Pause when only a person can fix it (2026-12-27)
+
+**Decision:** Agents raise `NeedsHuman` for a rejected key, a refusal, or a run over its token limit.
+The run pauses with its progress saved. Rate limits and server errors are still retried.
+**Why:** Retrying a bad key can't work, and failing the run would throw away finished steps.
+**Limit:** The token count only includes saved steps. A reply lost in a crash is billed but not
+counted.
+
+## 16. The model never sees idempotency keys (2026-12-27)
+
+**Decision:** Remove a tool's `key_argument` from the schema shown to the agent.
+**Why:** The runtime supplies the key. A key made up by the model could change on a retry.

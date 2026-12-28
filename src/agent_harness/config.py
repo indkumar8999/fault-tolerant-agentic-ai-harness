@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import os
 from pathlib import Path
+from typing import Any
 
 import yaml
 from mcp import StdioServerParameters
@@ -36,11 +37,18 @@ class ToolServer(BaseModel):
         )
 
 
+class AgentConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    factory: str  # "module:callable"
+    options: dict[str, Any] = {}  # passed to the factory as keyword arguments
+
+
 class Config(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     tool_server: ToolServer
-    agents: dict[str, str] = Field(min_length=1)  # name -> "module:factory"
+    agents: dict[str, str | AgentConfig] = Field(min_length=1)  # a string is just the factory
     tools: dict[str, ToolPolicy] = {}
     lease_seconds: float = Field(default=30, gt=0)
     concurrency: int = Field(default=4, ge=1)
@@ -51,7 +59,9 @@ class Config(BaseModel):
 
     def load_agents(self) -> dict[str, Agent]:
         agents = {}
-        for name, target in self.agents.items():
-            module, _, factory = target.partition(":")
-            agents[name] = getattr(importlib.import_module(module), factory)()
+        for name, agent in self.agents.items():
+            if isinstance(agent, str):
+                agent = AgentConfig(factory=agent)
+            module, _, factory = agent.factory.partition(":")
+            agents[name] = getattr(importlib.import_module(module), factory)(**agent.options)
         return agents

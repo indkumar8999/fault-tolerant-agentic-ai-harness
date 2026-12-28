@@ -4,8 +4,8 @@ A runtime that keeps AI agents running correctly when things fail. Bring an agen
 server. The harness saves every step, recovers from crashes, and never blindly repeats an action
 that might already have happened.
 
-**Status:** stage 1. The runtime, a generic MCP server and the crash tests work. There is no HTTP
-API or built-in LLM agent yet.
+**Status:** the runtime, a generic MCP server, a Claude agent and the crash tests work. The Claude
+agent has only been tested against a simulated API so far. There is no HTTP API yet.
 
 ## How it works
 
@@ -70,6 +70,24 @@ agent-harness worker
 In another terminal with the same setup, `agent-harness show RUN_ID` prints every step and
 attempt. If a run is paused, `agent-harness resolve RUN_ID succeeded|failed|retry` continues it.
 
+## Run it with Claude
+
+The `claude` agent uses Claude Haiku 5.5, the cheapest Claude model. As of December 2026 it costs
+$0.10 per million input tokens and $0.50 per million output tokens, or five times that for prompts
+over 100,000 tokens. Calls are billed to your Claude Console account.
+
+Set `ANTHROPIC_API_KEY` in the worker's terminal, start the worker, then submit a task:
+
+```bash
+agent-harness submit claude '"Add 5 to the counter named visits, then tell me its total."'
+```
+
+`harness.yaml` sets the model, the effort and `max_run_tokens`. A run that reaches that limit
+pauses before its next model call, so the last call can go a little over.
+
+A run also pauses, keeping its progress, if the key is missing or rejected. Fix the key, restart
+the worker, and use `agent-harness resolve RUN_ID retry`.
+
 ## Use your own agent and tools
 
 An agent is any object with this method:
@@ -78,7 +96,11 @@ An agent is any object with this method:
 async def next_step(self, context: RunContext) -> ToolCall | Finish: ...
 ```
 
-Add it to `harness.yaml` as `name: module:factory`, point `tool_server` at your MCP server, and
+`context` holds the task, the saved history and the available tools. To get data back after a crash,
+such as a model's exact reply, put it in the call's `agent_state`. Raise `NeedsHuman` to pause the
+run when trying again can't help.
+
+Add the agent to `harness.yaml` as `name: module:factory`, point `tool_server` at your MCP server, and
 give each tool a policy.
 
 ## Tests
@@ -94,6 +116,7 @@ independent, so these can run at the same time in separate terminals:
 |---|---|
 | `test_policy.py`, `test_store.py` | Recovery rules, leases, rejected writes from stale workers |
 | `test_engine.py` | Tool, model and database failures in one process |
+| `test_claude.py` | The Claude agent through the real SDK, with a simulated API that costs nothing |
 | `test_crashes.py` | Real workers killed or frozen at each point, for each kind of tool |
 | `test_chaos.py` | Several workers under random faults, with fixed seeds |
 

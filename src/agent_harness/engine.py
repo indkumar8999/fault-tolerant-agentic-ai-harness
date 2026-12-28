@@ -14,14 +14,16 @@ from .models import (
     Agent,
     Finish,
     Lease,
+    NeedsHuman,
     OutcomeKind,
     RunContext,
     RunStatus,
     StepRecord,
     StepStatus,
     ToolCall,
+    ToolSpec,
 )
-from .policy import Action, Recovery, ToolPolicy, decide_recovery
+from .policy import Action, Recovery, ToolPolicy, decide_recovery, visible_schema
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -68,8 +70,17 @@ class Engine:
                 return
 
     async def _decide(self, lease: Lease, steps: list[StepRecord]) -> bool:
-        context = RunContext(lease.run_id, lease.input, tuple(steps))
         await self._point("before_decision", lease)
+        try:
+            tools = await self._visible_tools()
+        except Exception as error:
+            reason = f"tool server unavailable: {error!r}"
+            if lease.failures + 1 >= self.settings.max_failures:
+                await self.store.pause(lease, reason)
+            else:
+                await self.store.release(lease, self._backoff(lease.failures), reason, failed=True)
+            return False
+        context = RunContext(lease.run_id, lease.input, tuple(steps), tools)
         try:
             async with asyncio.timeout(self.settings.agent_timeout_seconds):
                 decision = await self.agents[lease.agent].next_step(context)
@@ -79,6 +90,9 @@ class Engine:
                 and isinstance(decision.arguments, dict)
             ):
                 raise TypeError(f"not a valid decision: {decision!r}")
+        except NeedsHuman as error:
+            await self.store.pause(lease, str(error))
+            return False
         except Exception as error:
             reason = f"agent failed: {error!r}"
             if lease.failures + 1 >= self.settings.max_failures:
@@ -165,6 +179,16 @@ class Engine:
         delay = self._backoff(step.tries)
         await self.store.release(lease, delay, f"{step.tool}: {outcome.value}")
         return False
+
+    async def _visible_tools(self) -> tuple[ToolSpec, ...]:
+        return tuple(
+            ToolSpec(
+                tool.name,
+                tool.description,
+                visible_schema(tool.input_schema, self.policies.get(tool.name, ToolPolicy())),
+            )
+            for tool in await self.gateway.list_tools()
+        )
 
     def _backoff(self, failures: int) -> float:
         ceiling = min(
