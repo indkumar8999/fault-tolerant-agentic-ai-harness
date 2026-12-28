@@ -185,17 +185,18 @@ class Store:
             await self._requeue(conn, run["id"])
             return run["id"]
 
-    async def attempts(self, run_id: UUID) -> list[dict[str, Any]]:
+    async def attempts(self, *run_ids: UUID) -> list[dict[str, Any]]:
         async with self._pool.connection() as conn:
             cur = await conn.execute(
-                "SELECT * FROM attempts WHERE run_id = %s ORDER BY seq, attempt", (run_id,)
+                "SELECT * FROM attempts WHERE run_id = ANY(%s) ORDER BY run_id, seq, attempt",
+                (list(run_ids),),
             )
             return await cur.fetchall()
 
     async def history(self, run_id: UUID) -> list[StepRecord]:
-        return (await self._histories([run_id]))[run_id]
+        return (await self.histories([run_id]))[run_id]
 
-    async def _histories(self, run_ids: Sequence[UUID]) -> dict[UUID, list[StepRecord]]:
+    async def histories(self, run_ids: Sequence[UUID]) -> dict[UUID, list[StepRecord]]:
         async with self._pool.connection() as conn:
             cur = await conn.execute(
                 """SELECT s.run_id, s.seq, s.tool, s.arguments, s.status, s.outcome, s.tries,
@@ -229,7 +230,7 @@ class Store:
                 (conversation_id, before),
             )
             rows = await cur.fetchall()
-        histories = await self._histories([row["id"] for row in rows])
+        histories = await self.histories([row["id"] for row in rows])
         return [
             Turn(
                 run_id=row["id"],
@@ -330,6 +331,40 @@ class Store:
                 """SELECT * FROM runs WHERE conversation_id = %s AND turn > %s
                    ORDER BY turn LIMIT %s""",
                 (conversation_id, after, limit),
+            )
+            return await cur.fetchall()
+
+    async def latest_turns(self, conversation_id: UUID, limit: int) -> list[dict[str, Any]]:
+        """The newest turns, oldest first."""
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                """SELECT * FROM (
+                       SELECT * FROM runs WHERE conversation_id = %s ORDER BY turn DESC LIMIT %s
+                   ) latest ORDER BY turn""",
+                (conversation_id, limit),
+            )
+            return await cur.fetchall()
+
+    async def list_conversations(self, limit: int) -> list[dict[str, Any]]:
+        """The most recently used conversations, with their first message as a title."""
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                """SELECT c.id, c.agent, c.status, c.created_at,
+                          first.input AS title,
+                          -- A paused turn holds up the ones after it, so it matters most.
+                          CASE WHEN EXISTS (
+                              SELECT 1 FROM runs WHERE conversation_id = c.id AND status = 'paused'
+                          ) THEN 'paused' ELSE last.status END AS current_status,
+                          coalesce(last.turn, 0) AS turns,
+                          coalesce(last.updated_at, c.created_at) AS updated_at
+                   FROM conversations c
+                   LEFT JOIN runs first ON first.conversation_id = c.id AND first.turn = 1
+                   LEFT JOIN LATERAL (
+                       SELECT status, turn, updated_at FROM runs
+                       WHERE conversation_id = c.id ORDER BY turn DESC LIMIT 1
+                   ) last ON true
+                   ORDER BY updated_at DESC LIMIT %s""",
+                (limit,),
             )
             return await cur.fetchall()
 

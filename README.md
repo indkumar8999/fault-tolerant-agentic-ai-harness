@@ -128,6 +128,14 @@ approval is always a separate answer about one exact call.
 
 See [the design](docs/CONVERSATIONS.md) for details.
 
+### In the browser
+
+Start the API as described under [HTTP API](#http-api), with a worker running, and open
+<http://127.0.0.1:8000>. Sign in with your `HARNESS_API_TOKEN`, which stays in that browser tab.
+
+The page shows each conversation with its tool calls, inputs, results and retries. It has buttons to
+approve or reject a waiting call and to settle one whose outcome is unclear.
+
 ## Keep long runs affordable
 
 Every step resends the run's history to the model, so long runs get slow and expensive. Compaction
@@ -193,6 +201,8 @@ It listens on `127.0.0.1:8000`, with interactive docs at `/docs`. Send the token
 | `POST /conversations` | Start a conversation with an agent |
 | `POST /conversations/{id}/messages` | Send a message; takes an `Idempotency-Key` too |
 | `GET /conversations/{id}/messages?after=N` | Read turns after turn `N`, each with its reply |
+| `GET /conversations`, `GET /conversations/{id}/detail` | List conversations, or get one with its tool calls |
+| `GET /agents` | Agents that can hold a conversation |
 | `GET /conversations/{id}`, `POST /conversations/{id}/close` | See token use, or stop new messages |
 | `GET /approvals` | Calls waiting for a person |
 | `POST /approvals/{id}` | `{"decision": "approve"}` or `"reject"`, with an optional `note` |
@@ -236,6 +246,7 @@ independent, so these can run at the same time in separate terminals:
 | `test_approvals.py`, `test_api.py` | Approvals through crashes and races, and the HTTP API |
 | `test_compaction.py` | Each strategy, with crashes, failed summaries and spending limits |
 | `test_conversations.py` | Order, duplicates, crashes, approvals and compaction across turns |
+| `test_ui.py` | The chat page's routes and security rules |
 | `test_crashes.py` | Real workers killed or frozen at each point, for each kind of tool |
 | `test_chaos.py` | Several workers under random faults, with fixed seeds |
 

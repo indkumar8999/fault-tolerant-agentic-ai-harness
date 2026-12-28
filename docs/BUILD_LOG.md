@@ -2,6 +2,25 @@
 
 Newest first. Each entry says what was built, how it was checked, what broke, and what's next.
 
+## 2026-12-28: Chat page
+
+**Built:** a chat page served by the API (`src/agent_harness/ui`), with routes to list conversations
+and to get one with its tool calls, approvals and summaries.
+
+**Checked:** 227 tests pass, 7 of them new. Also tried by hand in a browser, in light, dark and phone
+layouts:
+- With Gemini, the worker was killed while Gemini was slow to answer. A new one finished the turn,
+  and the counter changed once.
+- With a simulated model: rejecting a call with a reason, approving one, settling an unclear outcome
+  and viewing a summary.
+- Text containing HTML was shown as plain text.
+
+**Found and fixed:** a chat waiting for approval was listed as "Queued" if another message had been
+sent after it. It now says "Needs you".
+
+**Not covered:** the page's own JavaScript has no automated tests, and replies don't appear word by
+word.
+
 ## 2026-12-28: Ready for GitHub
 
 **Built:** a workflow that lints and runs all the tests on every push (`.github/workflows/tests.yml`).
@@ -12,8 +31,7 @@ Newest first. Each entry says what was built, how it was checked, what broke, an
 - Benchmarks rerun after compaction and conversations: 22 ms per step (was 21), the same scaling, and
   a ceiling about 12% lower.
 
-**Not tested yet:** the workflow itself, which first runs when the repo is pushed. The tests have only
-run on macOS so far, so Linux may turn something up.
+**First run on GitHub:** every job passed on Linux, with nothing to fix.
 
 **Next**
 1. Publish, then fix anything the first workflow run finds

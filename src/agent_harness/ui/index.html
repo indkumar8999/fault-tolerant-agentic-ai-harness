@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent harness</title>
+  <link rel="stylesheet" href="/ui/style.css">
+  <script src="/ui/app.js" defer></script>
+</head>
+<body>
+  <main id="sign-in" hidden>
+    <div class="card">
+      <h1>Agent harness</h1>
+      <p>Enter the value of <code>HARNESS_API_TOKEN</code>. It is kept in this tab only.</p>
+      <label for="token">API token</label>
+      <input id="token" type="password" autocomplete="off">
+      <button id="sign-in-button" class="primary">Open</button>
+      <p id="sign-in-error" class="error" role="alert"></p>
+    </div>
+  </main>
+
+  <div id="app" hidden>
+    <nav aria-label="Conversations">
+      <div class="new">
+        <select id="agent" aria-label="Agent"></select>
+        <button id="new" class="primary">New chat</button>
+      </div>
+      <ul id="conversations"></ul>
+    </nav>
+    <section>
+      <header id="header"></header>
+      <div id="turns" tabindex="0" aria-label="Messages"></div>
+      <p id="notice" class="error" role="alert"></p>
+      <div id="composer">
+        <textarea id="message" rows="2" placeholder="Send a message" aria-label="Message"></textarea>
+        <button id="send" class="primary">Send</button>
+      </div>
+    </section>
+  </div>
+</body>
+</html>

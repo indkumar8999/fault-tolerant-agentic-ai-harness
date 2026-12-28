@@ -1,28 +1,40 @@
 """HTTP API for submitting, inspecting, approving and cancelling runs.
 
 It only reads and changes saved state. Workers do the work, so a request never waits for an agent.
-Every route needs the token, except /health and the docs pages, which hold no run data.
+Every route needs the token, except /health, the chat page's own files and the docs pages. None of
+those hold run data.
 """
 
 from __future__ import annotations
 
 import secrets
-from collections.abc import Collection
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from dataclasses import asdict
 from datetime import datetime
+from importlib.resources import files
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
 from .compaction import reply_text
-from .models import RunStatus, StepStatus
+from .models import RunStatus, StepRecord, StepStatus
 from .store import InvalidRunState, NotFound, RequestKeyConflict, Store
 
 bearer = HTTPBearer(auto_error=False)
+
+PAGE_FILES = {"/": "index.html", "/ui/app.js": "app.js", "/ui/style.css": "style.css"}
+PAGE_HEADERS = {
+    # Only the page's own files may run, and no other site may frame it to steal a click.
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
+    "connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-cache",
+}
 
 
 class NewRun(BaseModel):
@@ -93,6 +105,16 @@ class ConversationTurn(BaseModel):
     reason: str | None
 
 
+class ConversationSummary(BaseModel):
+    id: UUID
+    agent: str
+    status: Literal["open", "closed"]
+    title: str | None
+    turns: int
+    current_status: RunStatus | None  # "paused" if any turn needs a person, else the last turn's
+    updated_at: datetime
+
+
 class Approval(BaseModel):
     id: UUID
     run_id: UUID
@@ -132,6 +154,34 @@ class Compaction(BaseModel):
     tokens: int
 
 
+class DetailedTurn(ConversationTurn):
+    created_at: datetime
+    approval: Approval | None
+    steps: list[Step]
+    compactions: list[Compaction]
+
+
+class ConversationDetail(Conversation):
+    turns: list[DetailedTurn]
+
+
+def as_steps(steps: Iterable[StepRecord], attempts: Iterable[dict[str, Any]]) -> list[Any]:
+    """Steps of one run, each with its own attempts."""
+    attempts = list(attempts)
+    return [
+        {
+            "seq": step.seq,
+            "tool": step.tool,
+            "arguments": step.arguments,
+            "status": step.status,
+            "approval": step.approval,
+            "outcome": step.outcome,
+            "attempts": [attempt for attempt in attempts if attempt["seq"] == step.seq],
+        }
+        for step in steps
+    ]
+
+
 def as_turn(run: dict[str, Any]) -> dict[str, Any]:
     done = run["status"] == RunStatus.SUCCEEDED
     return {
@@ -144,8 +194,17 @@ def as_turn(run: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def create_app(store: Store, *, agents: Collection[str], token: str) -> FastAPI:
-    """`agents` are the names workers know. A run for any other would wait forever."""
+def create_app(
+    store: Store,
+    *,
+    agents: Collection[str],
+    token: str,
+    chat_agents: Collection[str] | None = None,
+) -> FastAPI:
+    """`agents` are the names workers know. A run for any other would wait forever.
+
+    `chat_agents` are the ones the chat page offers, by default all of them.
+    """
     if not token:
         raise ValueError("the API needs a token")
 
@@ -213,25 +272,56 @@ def create_app(store: Store, *, agents: Collection[str], token: str) -> FastAPI:
     async def get_steps(run_id: UUID) -> Any:
         """Every decision and tool call so far."""
         await store.get_run(run_id)
-        attempts = await store.attempts(run_id)
-        return [
-            {
-                "seq": step.seq,
-                "tool": step.tool,
-                "arguments": step.arguments,
-                "status": step.status,
-                "approval": step.approval,
-                "outcome": step.outcome,
-                "attempts": [attempt for attempt in attempts if attempt["seq"] == step.seq],
-            }
-            for step in await store.history(run_id)
-        ]
+        return as_steps(await store.history(run_id), await store.attempts(run_id))
 
     @app.get("/runs/{run_id}/compactions", response_model=list[Compaction], **secured)
     async def get_compactions(run_id: UUID) -> Any:
         """When the history shown to the model was shortened, and what replaced it."""
         await store.get_run(run_id)
         return [asdict(record) for record in await store.compactions(run_id)]
+
+    @app.get("/agents", response_model=list[str], **secured)
+    async def list_agents() -> Any:
+        """The agents that can hold a conversation."""
+        return list(agents if chat_agents is None else chat_agents)
+
+    @app.get("/conversations", response_model=list[ConversationSummary], **secured)
+    async def list_conversations(limit: Annotated[int, Query(ge=1, le=200)] = 100) -> Any:
+        """The most recently used conversations."""
+        return await store.list_conversations(limit)
+
+    @app.get(
+        "/conversations/{conversation_id}/detail", response_model=ConversationDetail, **secured
+    )
+    async def conversation_detail(
+        conversation_id: UUID, limit: Annotated[int, Query(ge=1, le=200)] = 100
+    ) -> Any:
+        """The newest turns with their tool calls, approvals and summaries, in one request."""
+        conversation = await store.get_conversation(conversation_id)
+        runs = await store.latest_turns(conversation_id, limit)
+        ids = [run["id"] for run in runs]
+        histories = await store.histories(ids)
+        attempts = await store.attempts(*ids)
+        approvals = {
+            approval["run_id"]: approval
+            for approval in await store.pending_approvals()
+            if approval["run_id"] in histories
+        }
+        # Any id works here: every run's compactions are found through the conversation.
+        compactions = await store.compactions(ids[0], conversation_id) if ids else []
+        turns = [
+            {
+                **as_turn(run),
+                "created_at": run["created_at"],
+                "approval": approvals.get(run["id"]),
+                "steps": as_steps(
+                    histories[run["id"]], (a for a in attempts if a["run_id"] == run["id"])
+                ),
+                "compactions": [asdict(c) for c in compactions if c.run_id == run["id"]],
+            }
+            for run in runs
+        ]
+        return {**conversation, "turns": turns}
 
     @app.post("/conversations", status_code=201, response_model=Conversation, **secured)
     async def start_conversation(new: NewConversation) -> Any:
@@ -314,4 +404,17 @@ def create_app(store: Store, *, agents: Collection[str], token: str) -> FastAPI:
         await store.cancel(run_id)
         return await detail(run_id)
 
+    for path, name in PAGE_FILES.items():
+        app.add_api_route(path, page_file(name), include_in_schema=False)
     return app
+
+
+def page_file(name: str) -> Callable[[], Awaitable[Response]]:
+    """Serve one file of the chat page. It holds no data, so it needs no token."""
+    content = files("agent_harness").joinpath("ui", name).read_bytes()
+    kind = {"html": "text/html", "js": "text/javascript", "css": "text/css"}[name.split(".")[-1]]
+
+    async def serve() -> Response:
+        return Response(content, media_type=kind, headers=PAGE_HEADERS)
+
+    return serve

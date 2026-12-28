@@ -251,3 +251,18 @@ same commit that finishes the run.
 **Why:** It is free and repeatable, and a pull request from a stranger can't reach a secret, because
 there are none.
 **Limit:** Live model runs stay manual and are recorded in the build log.
+
+## 38. The API serves a plain chat page (2026-12-28)
+
+**Decision:** Three static files with no framework or build step, served by the API and refreshed
+every second.
+**Why:** There is nothing extra to run, deploy or keep up to date, and the page uses only the public
+API.
+**Instead of:** A separate UI server, or live streaming, which would change how agents call models.
+
+## 39. The page treats everything it shows as untrusted (2026-12-28)
+
+**Decision:** Text is only ever added as text, never as HTML. A strict content policy allows only the
+page's own files, and no other site can put the page in a frame.
+**Why:** Replies and tool results can contain anything, and this page has an Approve button.
+**Limit:** The token stays in the browser tab, so anyone using that tab can approve calls.

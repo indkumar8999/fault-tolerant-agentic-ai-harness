@@ -11,7 +11,7 @@ import sys
 from dataclasses import asdict
 from uuid import UUID
 
-from .compaction import reply_text
+from .compaction import WritesText, reply_text
 from .config import Config
 from .engine import Engine
 from .gateway import McpGateway
@@ -133,7 +133,13 @@ async def _run(args: argparse.Namespace, dsn: str) -> None:
             sys.exit(f"Set {TOKEN_VARIABLE} to a long random value. Clients must send it.")
         config = Config.load(args.config)
         async with Store(dsn) as store:
-            app = create_app(store, agents=config.agents, token=token)
+            chat_agents = [
+                name
+                for name, agent in config.load_agents().items()
+                if isinstance(agent, WritesText)
+            ]
+            app = create_app(store, agents=config.agents, token=token, chat_agents=chat_agents)
+            print(f"Chat page: http://{args.host}:{args.port}/")
             await uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port)).serve()
         return
 

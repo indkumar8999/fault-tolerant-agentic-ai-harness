@@ -38,7 +38,7 @@ async def submit(client, *calls):
 async def test_every_route_but_health_needs_the_token(client):
     paths = client._transport.app.openapi()["paths"]
     routes = [(method, path) for path, methods in paths.items() for method in methods]
-    assert len(routes) == 15
+    assert len(routes) == 18
     for headers in ({"Authorization": ""}, {"Authorization": "Bearer wrong"}):
         for method, path in routes:
             url = path.replace("{run_id}", str(uuid4())).replace("{approval_id}", str(uuid4()))
