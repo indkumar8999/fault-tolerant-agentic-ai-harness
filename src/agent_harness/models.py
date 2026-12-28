@@ -58,6 +58,7 @@ class StepRecord:
     tries: int  # attempts since the decision, or since a human asked for a retry
     seconds_since_start: float | None  # age of the latest attempt, by the database clock
     agent_state: Any = None
+    approval: str | None = None  # "pending", "approved", "rejected", or None if never asked
 
 
 @dataclass(frozen=True)

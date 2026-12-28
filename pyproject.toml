@@ -18,8 +18,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+api = ["fastapi>=0.115", "uvicorn>=0.30"]
 claude = ["anthropic>=2.25,<3"]
-dev = ["agent-harness[claude]", "pytest>=8", "pytest-asyncio>=1", "ruff>=0.9"]
+dev = ["agent-harness[api,claude]", "pytest>=8", "pytest-asyncio>=1", "ruff>=0.9"]
 
 [project.scripts]
 agent-harness = "agent_harness.cli:main"

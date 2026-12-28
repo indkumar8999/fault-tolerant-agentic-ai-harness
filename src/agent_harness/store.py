@@ -34,7 +34,11 @@ class RequestKeyConflict(Exception):
 
 
 class InvalidRunState(Exception):
-    """The run is missing, or not in a state that allows the request."""
+    """The run is not in a state that allows the request."""
+
+
+class NotFound(InvalidRunState):
+    """There is no such run or approval."""
 
 
 def _clean(value: Any) -> Any:
@@ -79,6 +83,10 @@ class Store:
             schema = files("agent_harness").joinpath("schema.sql").read_text()
             await conn.execute(schema)
 
+    async def ping(self) -> None:
+        async with self._pool.connection(timeout=5) as conn:
+            await conn.execute("SELECT 1")
+
     # Client operations
 
     async def submit(
@@ -108,8 +116,71 @@ class Store:
             cur = await conn.execute("SELECT * FROM runs WHERE id = %s", (run_id,))
             row = await cur.fetchone()
         if row is None:
-            raise InvalidRunState(f"no run {run_id}")
+            raise NotFound(f"no run {run_id}")
         return row
+
+    async def list_runs(self, status: RunStatus | None, limit: int) -> list[dict[str, Any]]:
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                """SELECT * FROM runs WHERE %(status)s::text IS NULL OR status = %(status)s
+                   ORDER BY created_at DESC LIMIT %(limit)s""",
+                {"status": status, "limit": limit},
+            )
+            return await cur.fetchall()
+
+    async def pending_approvals(self, run_id: UUID | None = None) -> list[dict[str, Any]]:
+        """Calls waiting for a person, oldest first, with exactly what would be sent."""
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                """SELECT a.id, a.run_id, a.seq, s.tool, s.arguments, a.created_at
+                   FROM approvals a JOIN steps s USING (run_id, seq) JOIN runs r ON r.id = a.run_id
+                   WHERE a.status = 'pending' AND r.status = 'paused'
+                       AND (%(run)s::uuid IS NULL OR a.run_id = %(run)s)
+                   ORDER BY a.created_at""",
+                {"run": run_id},
+            )
+            return await cur.fetchall()
+
+    async def decide_approval(
+        self, approval_id: UUID, *, approve: bool, note: str | None = None
+    ) -> UUID:
+        """Record a person's answer and queue the run again. Returns the run's id.
+
+        Repeating the same answer does nothing. A different answer is refused.
+        """
+        answer = "approved" if approve else "rejected"
+        async with self._pool.connection() as conn:
+            # Lock the run first, as every other writer does.
+            cur = await conn.execute(
+                """SELECT id, status FROM runs
+                   WHERE id = (SELECT run_id FROM approvals WHERE id = %s) FOR UPDATE""",
+                (approval_id,),
+            )
+            run = await cur.fetchone()
+            if run is None:
+                raise NotFound(f"no approval {approval_id}")
+            cur = await conn.execute(
+                "SELECT seq, status FROM approvals WHERE id = %s", (approval_id,)
+            )
+            approval = await cur.fetchone()
+            if approval["status"] == answer:
+                return run["id"]
+            if approval["status"] != "pending":
+                raise InvalidRunState(f"this call was already {approval['status']}")
+            if run["status"] != RunStatus.PAUSED:
+                raise InvalidRunState(f"the run is {run['status']}, not waiting for approval")
+            await conn.execute(
+                "UPDATE approvals SET status = %s, note = %s, decided_at = now() WHERE id = %s",
+                (answer, _clean(note), approval_id),
+            )
+            if not approve:
+                await conn.execute(
+                    """UPDATE steps SET status = 'failed', outcome = %s::jsonb, updated_at = now()
+                       WHERE run_id = %s AND seq = %s""",
+                    (_json({"rejected_by": "human", "note": note}), run["id"], approval["seq"]),
+                )
+            await self._requeue(conn, run["id"])
+            return run["id"]
 
     async def attempts(self, run_id: UUID) -> list[dict[str, Any]]:
         async with self._pool.connection() as conn:
@@ -122,9 +193,11 @@ class Store:
         async with self._pool.connection() as conn:
             cur = await conn.execute(
                 """SELECT s.seq, s.tool, s.arguments, s.status, s.outcome, s.tries, s.agent_state,
+                          p.status AS approval,
                           extract(epoch FROM clock_timestamp() - a.started_at)::float8
                               AS seconds_since_start
                    FROM steps s
+                   LEFT JOIN approvals p ON p.run_id = s.run_id AND p.seq = s.seq
                    LEFT JOIN LATERAL (
                        SELECT started_at FROM attempts
                        WHERE run_id = s.run_id AND seq = s.seq
@@ -165,6 +238,11 @@ class Store:
             row = await cur.fetchone()
             if row is None or row["status"] != RunStatus.PAUSED:
                 raise InvalidRunState(f"run {run_id} is not paused")
+            cur = await conn.execute(
+                "SELECT 1 FROM approvals WHERE run_id = %s AND status = 'pending'", (run_id,)
+            )
+            if await cur.fetchone():
+                raise InvalidRunState(f"run {run_id} is waiting for a call to be approved")
             open_step = """run_id = %s AND status IN ('decided', 'started', 'unknown')"""
             if action == "retry":
                 await conn.execute(
@@ -180,11 +258,14 @@ class Store:
                 )
                 if cur.rowcount == 0:
                     raise InvalidRunState(f"run {run_id} has no open step to settle")
-            await conn.execute(
-                """UPDATE runs SET status = 'queued', wake_at = now(), reason = NULL,
-                       crashes = 0, failures = 0, updated_at = now() WHERE id = %s""",
-                (run_id,),
-            )
+            await self._requeue(conn, run_id)
+
+    async def _requeue(self, conn: AsyncConnection, run_id: UUID) -> None:
+        await conn.execute(
+            """UPDATE runs SET status = 'queued', wake_at = now(), reason = NULL,
+                   crashes = 0, failures = 0, updated_at = now() WHERE id = %s""",
+            (run_id,),
+        )
 
     # Worker operations
 
@@ -264,6 +345,16 @@ class Store:
                 ),
             )
             await self._mark_progress(conn, lease)
+
+    async def request_approval(self, lease: Lease, seq: int, reason: str) -> None:
+        """Ask a person about a call, and pause the run until they answer."""
+        async with self._fenced(lease) as (conn, _):
+            await conn.execute(
+                """INSERT INTO approvals (run_id, seq) VALUES (%s, %s)
+                   ON CONFLICT (run_id, seq) DO NOTHING""",
+                (lease.run_id, seq),
+            )
+            await self._set_stopped(conn, lease, RunStatus.PAUSED, None, reason)
 
     async def begin_attempt(self, lease: Lease, seq: int) -> int:
         """Record the intent to call a tool. Must commit before the call is sent."""
@@ -348,13 +439,23 @@ class Store:
         self, lease: Lease, status: RunStatus, result: Any, reason: str | None
     ) -> None:
         async with self._fenced(lease) as (conn, _):
-            await conn.execute(
-                """UPDATE runs SET result = %s::jsonb, reason = %s, lease_owner = NULL,
-                       status = CASE WHEN cancel_requested AND %s = 'paused'
-                                THEN 'cancelled' ELSE %s END
-                   WHERE id = %s""",
-                (_json(result), _clean(reason), status, status, lease.run_id),
-            )
+            await self._set_stopped(conn, lease, status, result, reason)
+
+    async def _set_stopped(
+        self,
+        conn: AsyncConnection,
+        lease: Lease,
+        status: RunStatus,
+        result: Any,
+        reason: str | None,
+    ) -> None:
+        await conn.execute(
+            """UPDATE runs SET result = %s::jsonb, reason = %s, lease_owner = NULL,
+                   status = CASE WHEN cancel_requested AND %s = 'paused'
+                            THEN 'cancelled' ELSE %s END
+               WHERE id = %s""",
+            (_json(result), _clean(reason), status, status, lease.run_id),
+        )
 
     async def _settle(
         self, conn: AsyncConnection, lease: Lease, seq: int, status: StepStatus, value: Any

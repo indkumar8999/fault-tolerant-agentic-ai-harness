@@ -2,6 +2,30 @@
 
 Newest first. Each entry says what was built, how it was checked, what broke, and what's next.
 
+## 2026-12-27: HTTP API and approvals
+
+**Built**
+- Approval before a call, saved with its step (`requires_approval` in `harness.yaml`)
+- HTTP API with a token (`api.py`), and `approvals`, `approve`, `reject` and `api` commands
+
+**Checked:** 178 tests pass, 34 of them new. Three deliberate bugs in the approval code are caught.
+
+**Live check** with real API and worker processes and Gemini, using 5 free requests: one message was
+approved and one rejected, with the worker killed while both were waiting. The approved message was
+sent once. The rejected one was never sent, and the agent said so.
+
+**Found and fixed**
+- The tool server inherited the worker's environment, including API keys. It no longer does.
+- The API's token check was defined where FastAPI couldn't find it, so it refused every request.
+- Two approval tests passed even with the code they covered broken. One never reached the check, and
+  the other's "simultaneous" answers ran one after another. Both are now fixed.
+
+**Not done:** user accounts, HTTPS, rate limiting, and approvals that expire.
+
+**Next**
+1. Kubernetes as a test workload
+2. Publish to GitHub, with the tests running on each push
+
 ## 2026-12-27: Benchmarks
 
 **Built:** `benchmarks/bench.py`, which measures recovery time, overhead per step, throughput and

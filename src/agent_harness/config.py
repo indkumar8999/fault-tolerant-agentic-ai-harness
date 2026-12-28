@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib
-import os
 from pathlib import Path
 from typing import Any
 
@@ -32,9 +31,8 @@ class ToolServer(BaseModel):
     def target(self) -> StdioServerParameters | str:
         if self.url:
             return self.url
-        return StdioServerParameters(
-            command=self.command, args=self.args, env={**os.environ, **self.env}
-        )
+        # The SDK adds a few basics such as PATH. The worker's secrets are not passed on.
+        return StdioServerParameters(command=self.command, args=self.args, env=self.env)
 
 
 class AgentConfig(BaseModel):
@@ -50,6 +48,7 @@ class Config(BaseModel):
     tool_server: ToolServer
     agents: dict[str, str | AgentConfig] = Field(min_length=1)  # a string is just the factory
     tools: dict[str, ToolPolicy] = {}
+    unlisted_tools: ToolPolicy = ToolPolicy(requires_approval=True)
     lease_seconds: float = Field(default=30, gt=0)
     concurrency: int = Field(default=4, ge=1)
 

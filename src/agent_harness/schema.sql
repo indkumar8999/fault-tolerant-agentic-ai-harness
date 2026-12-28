@@ -52,3 +52,18 @@ CREATE TABLE IF NOT EXISTS attempts (
 
 -- json, not jsonb: jsonb reorders keys, and an agent must get back exactly what it saved.
 ALTER TABLE steps ADD COLUMN IF NOT EXISTS agent_state json;
+
+CREATE TABLE IF NOT EXISTS approvals (
+    id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    run_id     uuid NOT NULL,
+    seq        integer NOT NULL,
+    status     text NOT NULL DEFAULT 'pending' CHECK (status IN
+        ('pending', 'approved', 'rejected')),
+    note       text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    decided_at timestamptz,
+    UNIQUE (run_id, seq),
+    FOREIGN KEY (run_id, seq) REFERENCES steps (run_id, seq) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS approvals_pending ON approvals (created_at) WHERE status = 'pending';

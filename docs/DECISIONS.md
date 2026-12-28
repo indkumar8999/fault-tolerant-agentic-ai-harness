@@ -151,3 +151,37 @@ or more. Merging commits would save little and weaken recovery.
 speed.
 **Why:** Recovery takes about one lease. A shorter one recovers sooner but is more likely to take
 runs from workers that are only slow. 15 seconds suits tasks that take minutes.
+
+## 23. Approval is separate from recovery (2026-12-27)
+
+**Decision:** `requires_approval` decides whether to ask *before* a call. `recovery` decides what to
+do when its outcome is unclear. An approved call is still never blindly retried.
+**Why:** They answer different questions. Repeating a delete may be safe, yet still need a yes.
+**Default:** In `harness.yaml`, unlisted tools need approval, because nobody has judged them yet.
+
+## 24. An approval belongs to one saved step (2026-12-27)
+
+**Decision:** Each approval points to one step, whose tool and arguments never change once saved.
+**Why:** What was approved is exactly what is sent, even after a crash. The first answer wins, and
+`resolve` can't be used to get around a waiting approval.
+
+## 25. The API changes saved state and nothing else (2026-12-27)
+
+**Decision:** FastAPI in a separate process that shares only the database with the workers.
+**Why:** The API and the workers can fail, restart and scale separately. No request waits for an
+agent.
+**Changed from the first design:** approving a call and resolving an unclear outcome are separate
+routes, because they mean different things.
+
+## 26. One shared token (2026-12-27)
+
+**Decision:** Every route except `/health` and the docs pages, which hold no run data, needs
+`HARNESS_API_TOKEN`. The API won't start without it and listens only on this machine by default.
+**Why:** Anyone who can call it can approve actions.
+**Limit:** There are no user accounts, so approvals don't record who decided.
+
+## 27. The tool server doesn't get the worker's secrets (2026-12-27)
+
+**Decision:** Pass it only the variables in its own `env` config, plus basics such as `PATH`.
+**Why:** It used to inherit everything, so a tool could have read API keys, or the token and
+approved its own calls.

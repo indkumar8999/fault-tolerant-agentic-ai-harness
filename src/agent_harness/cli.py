@@ -17,6 +17,7 @@ from .store import InvalidRunState, RequestKeyConflict, Store
 from .worker import Worker
 
 DSN_VARIABLE = "HARNESS_DATABASE_URL"
+TOKEN_VARIABLE = "HARNESS_API_TOKEN"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -27,6 +28,11 @@ def _parser() -> argparse.ArgumentParser:
     worker = commands.add_parser("worker", help="run a worker until stopped")
     worker.add_argument("--config", default="harness.yaml")
 
+    api = commands.add_parser("api", help="serve the HTTP API until stopped")
+    api.add_argument("--config", default="harness.yaml")
+    api.add_argument("--host", default="127.0.0.1")
+    api.add_argument("--port", type=int, default=8000)
+
     submit = commands.add_parser("submit", help="queue a run and print its id")
     submit.add_argument("agent")
     submit.add_argument("input", help="the run's input, as JSON")
@@ -35,6 +41,12 @@ def _parser() -> argparse.ArgumentParser:
 
     for name, text in (("show", "print a run and its steps"), ("cancel", "stop a run")):
         commands.add_parser(name, help=text).add_argument("run_id", type=UUID)
+
+    commands.add_parser("approvals", help="list the calls waiting for approval")
+    for name, text in (("approve", "allow a waiting call"), ("reject", "refuse a waiting call")):
+        decide = commands.add_parser(name, help=text)
+        decide.add_argument("approval_id", type=UUID)
+        decide.add_argument("--note", help="a reason; the agent sees it on a rejection")
 
     resolve = commands.add_parser("resolve", help="tell a paused run what to do")
     resolve.add_argument("run_id", type=UUID)
@@ -50,8 +62,23 @@ async def _run(args: argparse.Namespace, dsn: str) -> None:
             Store(dsn, lease_seconds=config.lease_seconds) as store,
             McpGateway(config.tool_server.target()) as gateway,
         ):
-            engine = Engine(store, gateway, config.load_agents(), config.tools)
+            engine = Engine(
+                store, gateway, config.load_agents(), config.tools, config.unlisted_tools
+            )
             await Worker(engine, concurrency=config.concurrency).run_forever()
+        return
+    if args.command == "api":
+        import uvicorn
+
+        from .api import create_app
+
+        token = os.environ.get(TOKEN_VARIABLE)
+        if not token:
+            sys.exit(f"Set {TOKEN_VARIABLE} to a long random value. Clients must send it.")
+        config = Config.load(args.config)
+        async with Store(dsn) as store:
+            app = create_app(store, agents=config.agents, token=token)
+            await uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port)).serve()
         return
 
     async with Store(dsn) as store:
@@ -68,6 +95,11 @@ async def _run(args: argparse.Namespace, dsn: str) -> None:
                 print(run_id)
             case "cancel":
                 print(await store.cancel(args.run_id))
+            case "approvals":
+                print(json.dumps(await store.pending_approvals(), indent=2, default=str))
+            case "approve" | "reject":
+                approve = args.command == "approve"
+                await store.decide_approval(args.approval_id, approve=approve, note=args.note)
             case "resolve":
                 await store.resolve(args.run_id, args.action, json.loads(args.value))
             case "show":
@@ -81,6 +113,7 @@ async def _run(args: argparse.Namespace, dsn: str) -> None:
                         "tool": step.tool,
                         "arguments": step.arguments,
                         "status": step.status,
+                        "approval": step.approval,
                         "outcome": step.outcome,
                         "attempts": [a["status"] for a in attempts if a["seq"] == step.seq],
                     }

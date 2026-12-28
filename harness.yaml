@@ -1,5 +1,5 @@
 # Which agents a worker can run, the MCP server they use, and how each tool recovers.
-# A tool that isn't listed counts as unsafe: an unclear outcome pauses the run.
+# A tool that isn't listed needs approval and counts as unsafe.
 tool_server:
   command: python
   args: ["-m", "agent_harness.toolbox"]
@@ -26,6 +26,10 @@ lease_seconds: 15
 concurrency: 4
 
 tools:
+  send_message:
+    recovery: unsafe
+    requires_approval: true
+    timeout_seconds: 10
   kv_get:
     recovery: read_only
     timeout_seconds: 10

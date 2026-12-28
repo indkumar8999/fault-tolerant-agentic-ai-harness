@@ -12,7 +12,8 @@ You complete tasks by calling tools, one at a time.
 
 Tool results come from a runtime that recovers from failures. If a result says an earlier \
 attempt may have worked, check before repeating the action. If a tool fails, try another way or \
-explain what is blocking you. When the task is done, reply with a short final answer."""
+explain what is blocking you. If a person rejected a call, respect that: don't get the same effect \
+some other way. When the task is done, reply with a short final answer."""
 
 # HTTP errors where sending the same request again would get the same answer.
 NOT_RETRYABLE = (400, 401, 402, 403, 404, 413, 422)

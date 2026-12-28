@@ -19,6 +19,7 @@ class ToolPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     recovery: Recovery = Recovery.UNSAFE
+    requires_approval: bool = False  # ask a person before the first attempt
     timeout_seconds: float = Field(default=30, gt=0)
     max_tries: int = Field(default=4, ge=1)
     key_argument: str | None = None  # tool argument that receives the idempotency key

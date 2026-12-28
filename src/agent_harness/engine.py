@@ -48,6 +48,7 @@ class Engine:
     gateway: ToolGateway
     agents: Mapping[str, Agent]
     policies: Mapping[str, ToolPolicy] = field(default_factory=dict)
+    default_policy: ToolPolicy = ToolPolicy()  # for tools that policies doesn't list
     settings: EngineSettings = EngineSettings()
     hooks: Sequence[EventHook] = ()
     probe: Probe | None = None  # the fault injector's way in; None in production
@@ -120,8 +121,13 @@ class Engine:
         return True
 
     async def _continue_step(self, lease: Lease, step: StepRecord) -> bool:
-        policy = self.policies.get(step.tool, ToolPolicy())
+        policy = self.policies.get(step.tool, self.default_policy)
         if step.status is StepStatus.DECIDED:
+            if policy.requires_approval and step.approval != "approved":
+                reason = f"step {step.seq} ({step.tool}) needs approval"
+                await self.store.request_approval(lease, step.seq, reason)
+                await self._point("approval_requested", lease)
+                return False
             if step.tries < policy.max_tries:
                 return await self._execute(lease, step, policy)
             value = "the tool server could not be reached; the call was never sent"
@@ -190,7 +196,9 @@ class Engine:
             ToolSpec(
                 tool.name,
                 tool.description,
-                visible_schema(tool.input_schema, self.policies.get(tool.name, ToolPolicy())),
+                visible_schema(
+                    tool.input_schema, self.policies.get(tool.name, self.default_policy)
+                ),
             )
             for tool in await self.gateway.list_tools()
         )

@@ -4,15 +4,15 @@ A runtime that keeps AI agents running correctly when things fail. Bring an agen
 server. The harness saves every step, recovers from crashes, and never blindly repeats an action
 that might already have happened.
 
-**Status:** the runtime, a generic MCP server, two LLM agents and the crash tests work. The Gemini
-agent has completed live runs. The Claude agent has only been tested against a simulated API. There
-is no HTTP API yet.
+**Status:** the runtime, HTTP API, approvals, a generic MCP server, two LLM agents and the crash
+tests work. The Gemini agent has completed live runs. The Claude agent has only been tested against
+a simulated API.
 
 ## How it works
 
 ```mermaid
 flowchart TD
-    CLI[CLI] --> PG[(PostgreSQL<br/>queue, leases, step log)]
+    API[HTTP API and CLI] --> PG[(PostgreSQL<br/>queue, leases, step log, approvals)]
     PG <--> Engine
     subgraph Worker [Worker, run many copies]
         Engine[Step engine] --> Agent[Agent interface]
@@ -109,6 +109,49 @@ pauses before its next model call, so the last call can go a little over.
 A run also pauses, keeping its progress, if the key is missing or rejected. Fix the key, restart
 the worker, and use `agent-harness resolve RUN_ID retry`.
 
+## Approve risky calls
+
+Give a tool `requires_approval: true` in `harness.yaml`, and the run pauses before that tool is
+called for the first time. Tools that aren't listed always need approval. An approval covers one
+exact call. A rejection goes back to the agent with your note, and the call is never sent.
+
+```bash
+agent-harness approvals
+```
+```bash
+agent-harness approve APPROVAL_ID
+```
+```bash
+agent-harness reject APPROVAL_ID --note "Not today"
+```
+
+Approval doesn't change recovery: if an approved `unsafe` call has an unclear outcome, the run
+pauses again and is not resent.
+
+## HTTP API
+
+Set `HARNESS_API_TOKEN` to a long random value, for example from `openssl rand -hex 24`, then:
+
+```bash
+agent-harness api
+```
+
+It listens on `127.0.0.1:8000`, with interactive docs at `/docs`. Send the token as
+`Authorization: Bearer TOKEN`.
+
+| Request | Purpose |
+|---|---|
+| `POST /runs` | Queue a run; an `Idempotency-Key` header makes repeating it safe |
+| `GET /runs`, `GET /runs/{id}`, `GET /runs/{id}/steps` | List and inspect runs |
+| `GET /approvals` | Calls waiting for a person |
+| `POST /approvals/{id}` | `{"decision": "approve"}` or `"reject"`, with an optional `note` |
+| `POST /runs/{id}/resolve` | Settle a call whose outcome is unclear, or restart a paused run |
+| `POST /runs/{id}/cancel` | Stop before the next step |
+| `GET /health` | Check the database; needs no token |
+
+Everyone shares one token, so the API can't tell who approved a call. It has no HTTPS or rate
+limiting of its own, so put a reverse proxy in front before exposing it beyond your machine.
+
 ## Use your own agent and tools
 
 An agent is any object with this method:
@@ -139,6 +182,7 @@ independent, so these can run at the same time in separate terminals:
 | `test_engine.py` | Tool, model and database failures in one process |
 | `test_claude.py` | The Claude agent through the real SDK, with a simulated API that costs nothing |
 | `test_chat.py` | The OpenAI-style agent used for Gemini, with a simulated API |
+| `test_approvals.py`, `test_api.py` | Approvals through crashes and races, and the HTTP API |
 | `test_crashes.py` | Real workers killed or frozen at each point, for each kind of tool |
 | `test_chaos.py` | Several workers under random faults, with fixed seeds |
 
