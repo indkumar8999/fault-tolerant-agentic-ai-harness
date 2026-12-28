@@ -83,6 +83,17 @@ class NeedsHuman(Exception):
     """Raised by an agent when trying again can't help. Pauses the run instead of failing it."""
 
 
+class RetryLater(Exception):
+    """Raised by an agent that was told to wait, for example by a rate limit.
+
+    The wait is saved and holds no worker. It doesn't count as a failure.
+    """
+
+    def __init__(self, seconds: float, reason: str) -> None:
+        super().__init__(reason)
+        self.seconds = seconds
+
+
 class Agent(Protocol):
     async def next_step(self, context: RunContext) -> ToolCall | Finish: ...
 

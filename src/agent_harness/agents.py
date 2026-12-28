@@ -1,8 +1,34 @@
-"""Built-in agents."""
+"""The scripted agent, and what the LLM agents share."""
 
 from __future__ import annotations
 
-from .models import Finish, RunContext, ToolCall
+import json
+from typing import Any
+
+from .models import Finish, NeedsHuman, RunContext, ToolCall
+
+SYSTEM_PROMPT = """\
+You complete tasks by calling tools, one at a time.
+
+Tool results come from a runtime that recovers from failures. If a result says an earlier \
+attempt may have worked, check before repeating the action. If a tool fails, try another way or \
+explain what is blocking you. When the task is done, reply with a short final answer."""
+
+# HTTP errors where sending the same request again would get the same answer.
+NOT_RETRYABLE = (400, 401, 402, 403, 404, 413, 422)
+
+
+def as_text(value: Any) -> str:
+    """JSON that comes out identical every time, so a rebuilt conversation never changes."""
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def tokens_used(context: RunContext, limit: int) -> int:
+    """Tokens used by a run's saved steps. Pauses the run if they reach the limit."""
+    used = sum(step.agent_state["tokens"] for step in context.history)
+    if used >= limit:
+        raise NeedsHuman(f"used {used} tokens, over the limit of {limit} for one run")
+    return used
 
 
 class ScriptedAgent:

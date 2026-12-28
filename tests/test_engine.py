@@ -21,7 +21,7 @@ from support import (
     toolbox_gateway,
 )
 
-from agent_harness.models import Finish, ToolCall
+from agent_harness.models import Finish, RetryLater, ToolCall
 from agent_harness.worker import Worker
 
 LEDGER = call("ledger_append", entry="e")
@@ -159,13 +159,23 @@ async def test_agent_failures_are_retried(store, toolbox_db):
     assert (run["status"], run["result"]) == ("succeeded", "ok")
 
 
-async def test_agent_that_always_fails_ends_the_run(store, toolbox_db):
+async def test_agent_that_always_fails_pauses_the_run(store, toolbox_db):
     agent = Flaky(RuntimeError("bad key"))
     async with toolbox_gateway(toolbox_db) as gateway:
         run_id = await store.submit("flaky", None)
         run = await drive(make_engine(store, gateway, agents={"flaky": agent}), run_id)
-    assert run["status"] == "failed"
+    assert run["status"] == "paused"
     assert "bad key" in run["reason"]
+    assert run["failures"] == SETTINGS.max_failures - 1
+
+
+async def test_rate_limits_wait_without_counting_as_failures(store, toolbox_db):
+    waits = [RetryLater(0.05, "slow down")] * (SETTINGS.max_failures + 2)
+    agent = Flaky(*waits, Finish("ok"))
+    async with toolbox_gateway(toolbox_db) as gateway:
+        run_id = await store.submit("flaky", None)
+        run = await drive(make_engine(store, gateway, agents={"flaky": agent}), run_id)
+    assert (run["status"], run["failures"]) == ("succeeded", 0)
 
 
 async def test_endless_agent_loop_hits_the_step_limit(store, toolbox_db):

@@ -110,3 +110,30 @@ counted.
 
 **Decision:** Remove a tool's `key_argument` from the schema shown to the agent.
 **Why:** The runtime supplies the key. A key made up by the model could change on a retry.
+
+## 17. Gemini's free tier for live runs (2026-12-27)
+
+**Decision:** Use `gemini-3.1-flash-lite` for live runs. Keep the Claude agent for later.
+**Why:** The owner doesn't want to pay for now, and the Claude API has no free tier.
+**Instead of:** `gemini-2.5-flash-lite`, which is cheaper when paid for but closed to new users. A
+local model with Ollama, which is slower and a large download.
+**Watch for:** Google lists May 7, 2027 as this model's earliest shutdown date, and suggests
+`gemini-3.5-flash-lite` after it.
+
+## 18. One agent for every OpenAI-style API (2026-12-27)
+
+**Decision:** `ChatAgent` takes a URL, a model and the name of a key variable.
+**Why:** Gemini, Ollama and many others accept this format, so changing provider is a setting.
+**Detail:** Not every provider can turn off parallel tool calls. If several arrive, only the first
+is saved and run, and the model can ask for the rest again.
+
+## 19. Rate limits are waits, not failures (2026-12-27)
+
+**Decision:** Agents raise `RetryLater` with the provider's own delay. The wake-up time is saved,
+no worker is held, and it doesn't count as a failure. After a daily limit, try again every hour.
+**Why:** Before this, about 15 seconds of rate limiting ended a run.
+
+## 20. Repeated agent failures pause the run (2026-12-27)
+
+**Decision:** After five failures in a row, pause instead of failing. Extends decision 15.
+**Why:** The cause is often an outage, and the finished steps are still good.

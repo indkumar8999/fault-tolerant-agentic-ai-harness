@@ -9,6 +9,7 @@ description = "A fault-tolerant runtime for AI agents that call tools"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "httpx2>=2,<3",
     "mcp>=2.4,<3",
     "psycopg[binary]>=3.2,<4",
     "psycopg-pool>=3.2,<4",

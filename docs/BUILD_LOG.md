@@ -2,6 +2,38 @@
 
 Newest first. Each entry says what was built, how it was checked, what broke, and what's next.
 
+## 2026-12-27: Gemini agent and first live runs
+
+**Built**
+- An agent for any OpenAI-style chat API, set up for Gemini's free tier (`chat.py`)
+- `RetryLater`, for waits that survive a restart
+
+**Live results** on `gemini-3.1-flash-lite`: 3 of 3 tasks succeeded, with 16 requests, about 8,300
+tokens and no charge expected on the free tier. The database and tools were real; the crash and
+the lost response were injected.
+
+| Task | What happened | Result |
+|---|---|---|
+| Normal | 6 tool calls | Right answer, 5.1 s |
+| Worker crash after a tool acted | The next worker retried with the same key | Counter correct, no duplicate |
+| Lost response from an unsafe tool | Paused, was resolved, continued | Message sent once |
+
+One request also hung for 60 seconds by itself. The run timed it out, asked again and finished.
+
+**Checked:** 144 tests pass, 16 of them new.
+
+**Learned**
+- Free-tier replies usually took about half a second, but two took 15 and 35 seconds.
+- `gemini-2.5-flash-lite` returns 404 for new users, though it still appears in the model list.
+- Gemini doesn't report free-tier limits in its replies. They are only shown in AI Studio.
+
+**Not measured:** recovery time. The script's figure included a slow model reply, so it was dropped.
+Three tasks are also too few to claim a success rate.
+
+**Next**
+1. Measure recovery time and overhead per step with the scripted agent, which needs no quota
+2. The HTTP API, with approval before risky calls
+
 ## 2026-12-27: Claude agent
 
 **Built**
@@ -18,8 +50,11 @@ storing the reply as `jsonb`, and showing the model the idempotency key.
   failed the run. It now pauses with a clear message.
 - The first `jsonb` test proved nothing, because its keys were already in the order `jsonb` uses.
 
-**Not tested yet:** the real Claude API, because no credentials were set up. That means real cost,
-cache hits and how well Haiku chooses tools are all unknown.
+**First live attempt:** the API key worked, but the account had no credits, so Claude rejected every
+request with a 400 error. The runs paused with that reason, as designed, and made no tool calls.
+
+**Not tested yet:** a real reply from Claude. That means real cost, cache hits and how well Haiku
+chooses tools are all unknown.
 
 **Next**
 1. A first live run with a small task, recording its tokens and cost

@@ -236,7 +236,7 @@ async def test_unreachable_tool_server_pauses_without_asking_the_model(store, to
 
 async def test_scripted_and_claude_runs_share_a_worker(store, toolbox_db):
     config = Config.load("harness.yaml")
-    assert set(config.load_agents()) == {"scripted", "claude"}
+    assert set(config.load_agents()) == {"scripted", "claude", "gemini"}
     claude = SimulatedClaude(answer("done"))
     async with toolbox_gateway(toolbox_db) as gateway:
         agents = {**config.load_agents(), "claude": claude.agent()}

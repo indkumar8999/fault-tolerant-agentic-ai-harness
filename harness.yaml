@@ -8,6 +8,13 @@ tool_server:
 
 agents:
   scripted: agent_harness.agents:ScriptedAgent
+  gemini:
+    factory: agent_harness.chat:ChatAgent
+    options:
+      base_url: https://generativelanguage.googleapis.com/v1beta/openai
+      api_key_env: GEMINI_API_KEY
+      model: gemini-3.1-flash-lite  # the cheapest one open to new users, free on the free tier
+      max_run_tokens: 100000
   claude:
     factory: agent_harness.claude:ClaudeAgent
     options:

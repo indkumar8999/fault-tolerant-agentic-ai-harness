@@ -16,6 +16,7 @@ from .models import (
     Lease,
     NeedsHuman,
     OutcomeKind,
+    RetryLater,
     RunContext,
     RunStatus,
     StepRecord,
@@ -93,10 +94,14 @@ class Engine:
         except NeedsHuman as error:
             await self.store.pause(lease, str(error))
             return False
+        except RetryLater as error:
+            await self.store.release(lease, error.seconds, str(error))
+            return False
         except Exception as error:
             reason = f"agent failed: {error!r}"
             if lease.failures + 1 >= self.settings.max_failures:
-                await self.store.finish(lease, RunStatus.FAILED, reason=reason)
+                # Paused, not failed: an outage must not throw away the finished steps.
+                await self.store.pause(lease, reason)
             else:
                 await self.store.release(lease, self._backoff(lease.failures), reason, failed=True)
             return False

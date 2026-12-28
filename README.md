@@ -4,8 +4,9 @@ A runtime that keeps AI agents running correctly when things fail. Bring an agen
 server. The harness saves every step, recovers from crashes, and never blindly repeats an action
 that might already have happened.
 
-**Status:** the runtime, a generic MCP server, a Claude agent and the crash tests work. The Claude
-agent has only been tested against a simulated API so far. There is no HTTP API yet.
+**Status:** the runtime, a generic MCP server, two LLM agents and the crash tests work. The Gemini
+agent has completed live runs. The Claude agent has only been tested against a simulated API. There
+is no HTTP API yet.
 
 ## How it works
 
@@ -70,6 +71,26 @@ agent-harness worker
 In another terminal with the same setup, `agent-harness show RUN_ID` prints every step and
 attempt. If a run is paused, `agent-harness resolve RUN_ID succeeded|failed|retry` continues it.
 
+## Run it with Gemini, free
+
+The `gemini` agent uses `gemini-3.1-flash-lite`, the cheapest Gemini text model open to new users.
+Requests are free while the key's project is on the free tier. **If you turn on billing for that
+project, the same key starts costing money.** Google may use free-tier prompts to improve its
+products, so don't send private data.
+
+Set `GEMINI_API_KEY` in the worker's terminal, start the worker, then submit a task:
+
+```bash
+agent-harness submit gemini '"Add 5 to the counter named visits, then tell me its total."'
+```
+
+Each step is one request. See your limits in
+[AI Studio](https://aistudio.google.com/rate-limit). When a limit is reached, the run waits and
+continues by itself.
+
+The same agent works with other OpenAI-style chat APIs: change `base_url`, `model` and
+`api_key_env` in `harness.yaml`.
+
 ## Run it with Claude
 
 The `claude` agent uses Claude Haiku 5.5, the cheapest Claude model. As of December 2026 it costs
@@ -98,7 +119,7 @@ async def next_step(self, context: RunContext) -> ToolCall | Finish: ...
 
 `context` holds the task, the saved history and the available tools. To get data back after a crash,
 such as a model's exact reply, put it in the call's `agent_state`. Raise `NeedsHuman` to pause the
-run when trying again can't help.
+run when trying again can't help, or `RetryLater` to wait for a set time.
 
 Add the agent to `harness.yaml` as `name: module:factory`, point `tool_server` at your MCP server, and
 give each tool a policy.
@@ -117,6 +138,7 @@ independent, so these can run at the same time in separate terminals:
 | `test_policy.py`, `test_store.py` | Recovery rules, leases, rejected writes from stale workers |
 | `test_engine.py` | Tool, model and database failures in one process |
 | `test_claude.py` | The Claude agent through the real SDK, with a simulated API that costs nothing |
+| `test_chat.py` | The OpenAI-style agent used for Gemini, with a simulated API |
 | `test_crashes.py` | Real workers killed or frozen at each point, for each kind of tool |
 | `test_chaos.py` | Several workers under random faults, with fixed seeds |
 

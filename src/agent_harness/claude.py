@@ -6,24 +6,14 @@ any worker can continue a run after a crash. Install it with: pip install 'agent
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 import anthropic
 
-from .models import Finish, NeedsHuman, RunContext, StepStatus, ToolCall
+from .agents import NOT_RETRYABLE, SYSTEM_PROMPT, as_text, tokens_used
+from .models import Finish, NeedsHuman, RetryLater, RunContext, StepStatus, ToolCall
 
 CHEAPEST_MODEL = "claude-haiku-5-5"
-
-SYSTEM_PROMPT = """\
-You complete tasks by calling tools, one at a time.
-
-Tool results come from a runtime that recovers from failures. If a result says an earlier \
-attempt may have worked, check before repeating the action. If a tool fails, try another way or \
-explain what is blocking you. When the task is done, reply with a short final answer."""
-
-# Sending the same request again would get the same answer.
-_NOT_RETRYABLE = (400, 401, 402, 403, 404, 413, 422)
 
 
 class ClaudeAgent:
@@ -57,11 +47,7 @@ class ClaudeAgent:
         }
 
     async def next_step(self, context: RunContext) -> ToolCall | Finish:
-        used = sum(step.agent_state["tokens"] for step in context.history)
-        if used >= self._max_run_tokens:
-            raise NeedsHuman(
-                f"used {used} tokens, over the limit of {self._max_run_tokens} for one run"
-            )
+        used = tokens_used(context, self._max_run_tokens)
         response = await self._ask(context)
         tokens = _total_tokens(response.usage)
 
@@ -109,16 +95,19 @@ class ClaudeAgent:
         except anthropic.CredentialsError as error:
             raise NeedsHuman(f"Claude credentials don't work: {error}") from error
         except anthropic.APIStatusError as error:
-            if error.status_code in _NOT_RETRYABLE:
+            if error.status_code in NOT_RETRYABLE:
                 raise NeedsHuman(
                     f"Claude API error {error.status_code}: {error.message}"
                 ) from error
+            wait = error.response.headers.get("retry-after", "")
+            if error.status_code == 429 and wait.isdecimal():
+                raise RetryLater(int(wait), "Claude API rate limit") from error
             raise
 
 
 def _messages(context: RunContext) -> list[dict[str, Any]]:
     """Rebuild the conversation. Earlier messages must come out identical every time."""
-    task = context.input if isinstance(context.input, str) else _dump(context.input)
+    task = context.input if isinstance(context.input, str) else as_text(context.input)
     messages: list[dict[str, Any]] = [{"role": "user", "content": task}]
     for step in context.history:
         content = step.agent_state["content"]
@@ -126,16 +115,12 @@ def _messages(context: RunContext) -> list[dict[str, Any]]:
         result = {
             "type": "tool_result",
             "tool_use_id": call_id,
-            "content": _dump(step.outcome),
+            "content": as_text(step.outcome),
             "is_error": step.status is StepStatus.FAILED,
         }
         messages.append({"role": "assistant", "content": content})
         messages.append({"role": "user", "content": [result]})
     return messages
-
-
-def _dump(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
 def _total_tokens(usage: anthropic.types.Usage) -> int:
