@@ -137,3 +137,17 @@ no worker is held, and it doesn't count as a failure. After a daily limit, try a
 
 **Decision:** After five failures in a row, pause instead of failing. Extends decision 15.
 **Why:** The cause is often an outage, and the finished steps are still good.
+
+## 21. Don't optimise the step loop yet (2026-12-27)
+
+**Decision:** Keep separate commits for each part of a step, and reread the history each time.
+**Why:** The harness adds about 21 ms per step, while a model reply takes hundreds of milliseconds
+or more. Merging commits would save little and weaken recovery.
+**Revisit when:** Tools and models are fast enough for 21 ms to matter, or tool results are large.
+
+## 22. Keep the 15-second lease (2026-12-27)
+
+**Decision:** Leave `lease_seconds: 15` in `harness.yaml`, and treat it as the setting for recovery
+speed.
+**Why:** Recovery takes about one lease. A shorter one recovers sooner but is more likely to take
+runs from workers that are only slow. 15 seconds suits tasks that take minutes.

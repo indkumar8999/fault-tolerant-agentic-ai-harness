@@ -2,6 +2,23 @@
 
 Newest first. Each entry says what was built, how it was checked, what broke, and what's next.
 
+## 2026-12-27: Benchmarks
+
+**Built:** `benchmarks/bench.py`, which measures recovery time, overhead per step, throughput and
+the ceiling. The results are in [BENCHMARKS.md](BENCHMARKS.md).
+
+**Checked:** the main measurements were run twice and agreed closely. The script also fails if a run
+is lost, a healthy run is claimed twice, or the standby takes a run before the kill.
+
+**Learned**
+- Recovery time follows the lease length, as the design predicted.
+- The first overhead figure, 1.5 ms, was flattering: macOS doesn't force commits to the drive by
+  default. With that turned on it is 21 ms.
+
+**Next**
+1. The HTTP API, with approval before risky calls
+2. Kubernetes as a test workload
+
 ## 2026-12-27: Gemini agent and first live runs
 
 **Built**

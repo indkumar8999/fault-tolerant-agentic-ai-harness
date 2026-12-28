@@ -144,6 +144,17 @@ independent, so these can run at the same time in separate terminals:
 
 Effects are counted from the tool server's own log, not from the harness's database.
 
+## Performance
+
+On an M2 laptop, with a simulated model and tools:
+
+- **Recovery:** 20 of 20 runs recovered after their worker was killed, in 13.5 s (median) with a
+  15 s lease, or 2.0 s with a 2 s lease.
+- **Overhead:** about 21 ms per step with every commit forced to the drive.
+- **Scaling:** 8 workers finished 3,136 five-step runs per minute, 8.2 times as many as one worker.
+
+See the [benchmarks](docs/BENCHMARKS.md) for the method and its limits.
+
 ## Project logs
 
 - [Decision log](docs/DECISIONS.md): what was chosen, why, and what else was considered
