@@ -2,6 +2,15 @@
 
 Newest first. Each entry says what was built, how it was checked, what broke, and what's next.
 
+## 2026-12-28: Chat page without a token
+
+**Built:** `agent-harness api --no-token`, so the chat page opens straight away on your own machine.
+The page now asks for a token only if the API wants one.
+
+**Checked:** 241 tests pass, 14 of them new. They cover every route refusing requests from other
+websites and other host names. Also tried in a browser: without a token the page opens to the chats;
+with one it asks, refuses a wrong token and remembers the right one after a reload.
+
 ## 2026-12-28: Chat page
 
 **Built:** a chat page served by the API (`src/agent_harness/ui`), with routes to list conversations

@@ -35,6 +35,9 @@ def _parser() -> argparse.ArgumentParser:
     api.add_argument("--config", default="harness.yaml")
     api.add_argument("--host", default="127.0.0.1")
     api.add_argument("--port", type=int, default=8000)
+    api.add_argument(
+        "--no-token", action="store_true", help="ask for no token; only works on this machine"
+    )
 
     submit = commands.add_parser("submit", help="queue a run and print its id")
     submit.add_argument("agent")
@@ -126,11 +129,16 @@ async def _run(args: argparse.Namespace, dsn: str) -> None:
     if args.command == "api":
         import uvicorn
 
-        from .api import create_app
+        from .api import LOCAL_HOSTS, create_app
 
-        token = os.environ.get(TOKEN_VARIABLE)
-        if not token:
-            sys.exit(f"Set {TOKEN_VARIABLE} to a long random value. Clients must send it.")
+        token = None if args.no_token else os.environ.get(TOKEN_VARIABLE)
+        if args.no_token and args.host not in LOCAL_HOSTS:
+            sys.exit("--no-token only works on this machine. Drop --host, or use a token.")
+        if not args.no_token and not token:
+            sys.exit(
+                f"Set {TOKEN_VARIABLE} to a long random value that clients must send, "
+                "or use --no-token on your own machine."
+            )
         config = Config.load(args.config)
         async with Store(dsn) as store:
             chat_agents = [

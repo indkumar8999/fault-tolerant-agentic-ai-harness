@@ -179,6 +179,7 @@ routes, because they mean different things.
 `HARNESS_API_TOKEN`. The API won't start without it and listens only on this machine by default.
 **Why:** Anyone who can call it can approve actions.
 **Limit:** There are no user accounts, so approvals don't record who decided.
+**Changed by:** decision 40, which adds a mode without a token for one machine.
 
 ## 27. The tool server doesn't get the worker's secrets (2026-12-27)
 
@@ -266,3 +267,14 @@ API.
 page's own files, and no other site can put the page in a frame.
 **Why:** Replies and tool results can contain anything, and this page has an Approve button.
 **Limit:** The token stays in the browser tab, so anyone using that tab can approve calls.
+
+## 40. An optional mode without a token, for one machine (2026-12-28)
+
+**Decision:** `agent-harness api --no-token` opens the chat page without asking for anything. It only
+listens on this machine, and refuses requests that came from another website or used another host
+name.
+**Why:** Typing a token to use your own machine is a nuisance. A browser can't read
+`HARNESS_API_TOKEN`, and putting the token in the page would give it to anything that loads the page.
+**Why a flag:** Forgetting to set the token must not open the API by accident.
+**Limit:** Any program on the machine can approve calls, including tools an agent runs. Use a token
+where that matters.

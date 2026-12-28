@@ -1,5 +1,10 @@
 """The HTTP API, called over HTTP semantics with a real database behind it."""
 
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
 from uuid import uuid4
 
 import httpx2
@@ -50,6 +55,73 @@ async def test_every_route_but_health_needs_the_token(client):
 def test_api_refuses_to_start_without_a_token(store):
     with pytest.raises(ValueError):
         create_app(store, agents={"scripted"}, token="")
+
+
+@pytest.fixture
+async def local_client(store):
+    app = create_app(store, agents={"scripted"}, token=None)
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url="http://127.0.0.1:8000"
+    ) as client:
+        yield client
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},  # a program such as curl
+        {"Origin": "http://127.0.0.1:8000", "Sec-Fetch-Site": "same-origin"},  # the chat page
+        {"Host": "localhost:8000", "Origin": "http://localhost:8000"},
+        {"Host": "[::1]:8000", "Sec-Fetch-Site": "none"},
+    ],
+)
+async def test_without_a_token_this_machine_is_let_in(local_client, headers):
+    assert (await local_client.get("/runs", headers=headers)).status_code == 200
+    body = {"agent": "scripted", "input": script()}
+    assert (await local_client.post("/runs", json=body, headers=headers)).status_code == 202
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Origin": "https://evil.example"},
+        {"Origin": "null"},
+        {"Origin": "http://127.0.0.1:9999"},  # another program's page on this machine
+        {"Sec-Fetch-Site": "cross-site"},
+        {"Sec-Fetch-Site": "same-site"},
+        {"Host": "evil.example:8000", "Origin": "http://evil.example:8000"},  # DNS rebinding
+        {"Host": "127.0.0.1.evil.example"},
+        {"Host": "[broken"},
+    ],
+)
+async def test_without_a_token_other_sites_are_refused(local_client, headers):
+    paths = local_client._transport.app.openapi()["paths"]
+    routes = [(method, path) for path, methods in paths.items() for method in methods]
+    for method, path in routes:
+        url = re.sub(r"{\w+}", str(uuid4()), path)
+        response = await local_client.request(method, url, headers=headers, json={})
+        assert response.status_code == (200 if path == "/health" else 403), (method, path)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        ([], "HARNESS_API_TOKEN"),
+        (["--no-token", "--host", "0.0.0.0"], "only works on this machine"),
+    ],
+)
+def test_api_command_never_opens_up_by_accident(arguments, message):
+    environment = {k: v for k, v in os.environ.items() if k != "HARNESS_API_TOKEN"}
+    environment["HARNESS_DATABASE_URL"] = "postgresql://127.0.0.1:1/unused"
+    done = subprocess.run(
+        [Path(sys.executable).with_name("agent-harness"), "api", *arguments],
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 1
+    assert message in done.stderr
 
 
 async def test_submit_run_and_inspect(client, engine):

@@ -130,8 +130,16 @@ See [the design](docs/CONVERSATIONS.md) for details.
 
 ### In the browser
 
-Start the API as described under [HTTP API](#http-api), with a worker running, and open
-<http://127.0.0.1:8000>. Sign in with your `HARNESS_API_TOKEN`, which stays in that browser tab.
+With a worker running, start the page and open <http://127.0.0.1:8000>:
+
+```bash
+agent-harness api --no-token
+```
+
+`--no-token` is for your own machine: it won't listen on any other address, and it refuses requests
+from other websites. Any program on the machine can use it, though, including tools your agents run,
+and could approve calls. To prevent that, use a token as described under [HTTP API](#http-api). The
+page then asks for it once per browser tab.
 
 The page shows each conversation with its tool calls, inputs, results and retries. It has buttons to
 approve or reject a waiting call and to settle one whose outcome is unclear.
@@ -211,7 +219,8 @@ It listens on `127.0.0.1:8000`, with interactive docs at `/docs`. Send the token
 | `GET /health` | Check the database; needs no token |
 
 Everyone shares one token, so the API can't tell who approved a call. It has no HTTPS or rate
-limiting of its own, so put a reverse proxy in front before exposing it beyond your machine.
+limiting of its own, so put a reverse proxy in front before exposing it beyond your machine. Never
+put a proxy in front of `--no-token`, because its requests would look local.
 
 ## Use your own agent and tools
 

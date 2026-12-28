@@ -12,6 +12,7 @@ const LABELS = {
 const TONES = { succeeded: "good", failed: "bad", cancelled: "bad", paused: "warn", unknown: "warn" };
 
 let token = sessionStorage.getItem("token") || "";
+let ready = false;       // the API has let us in
 let selected = location.hash.slice(1);
 let shown = "";          // the last conversation drawn, as text, to skip needless redraws
 let shownList = "";
@@ -36,7 +37,7 @@ class ApiError extends Error {
 }
 
 async function api(path, body, headers = {}) {
-  const options = { headers: { Authorization: `Bearer ${token}`, ...headers } };
+  const options = { headers: token ? { Authorization: `Bearer ${token}`, ...headers } : { ...headers } };
   if (body !== undefined) {
     options.method = "POST";
     options.body = JSON.stringify(body);
@@ -45,7 +46,7 @@ async function api(path, body, headers = {}) {
   const response = await fetch(path, options);
   const data = await response.json().catch(() => null);
   if (response.ok) return data;
-  if (response.status === 401) showSignIn("That token was not accepted.");
+  if (response.status === 401) showSignIn(token && "That token was not accepted.");
   const detail = data && data.detail;
   throw new ApiError(response.status, typeof detail === "string" ? detail : `Error ${response.status}`);
 }
@@ -212,7 +213,7 @@ function refresh() {
 }
 
 async function load() {
-  if (!token) return;
+  if (!ready) return;
   const id = selected;
   try {
     const [list, conversation] = await Promise.all([
@@ -255,6 +256,7 @@ async function send() {
 }
 
 function showSignIn(message = "") {
+  ready = false;
   token = "";
   sessionStorage.removeItem("token");
   $("app").hidden = true;
@@ -266,7 +268,9 @@ function showSignIn(message = "") {
 async function open() {
   const agents = await api("/agents");
   $("agent").replaceChildren(...agents.map((name) => el("option", { value: name, text: name })));
-  sessionStorage.setItem("token", token);
+  if (token) sessionStorage.setItem("token", token);
+  ready = true;
+  notice("");
   $("token").value = "";
   $("sign-in").hidden = true;
   $("app").hidden = false;
@@ -293,6 +297,16 @@ $("new").addEventListener("click", (event) => act(event.target, async () => {
   select(conversation.id);
 }));
 
-if (token) open().catch(() => showSignIn("Can't reach the API."));
-else showSignIn();
+// Try first and ask for a token only if the API wants one: `agent-harness api --no-token` doesn't.
+async function start() {
+  try { await open(); } catch (error) {
+    if (error.status === 401) return;
+    $("app").hidden = false;
+    drawNothing();
+    notice(error instanceof ApiError ? error.message : "Can't reach the API. Retrying.");
+    setTimeout(start, 2000);
+  }
+}
+
+start();
 poll();

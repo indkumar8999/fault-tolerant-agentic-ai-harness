@@ -2,7 +2,7 @@
 
 It only reads and changes saved state. Workers do the work, so a request never waits for an agent.
 Every route needs the token, except /health, the chat page's own files and the docs pages. None of
-those hold run data.
+those hold run data. Without a token, only pages and programs on this machine are let in.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from dataclasses import asdict
 from datetime import datetime
 from importlib.resources import files
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
@@ -25,6 +26,7 @@ from .models import RunStatus, StepRecord, StepStatus
 from .store import InvalidRunState, NotFound, RequestKeyConflict, Store
 
 bearer = HTTPBearer(auto_error=False)
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 PAGE_FILES = {"/": "index.html", "/ui/app.js": "app.js", "/ui/style.css": "style.css"}
 PAGE_HEADERS = {
@@ -194,23 +196,47 @@ def as_turn(run: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def is_local(request: Request) -> bool:
+    """Whether a request used a local address and wasn't made by some other website.
+
+    Any site open in the user's browser can send requests to this machine. The browser says which
+    site sent them, and the Host check stops a site whose name was pointed at this machine.
+    """
+    host = request.headers.get("host", "")
+    try:
+        if urlsplit(f"//{host}").hostname not in LOCAL_HOSTS:
+            return False
+    except ValueError:
+        return False
+    origin = request.headers.get("origin")
+    if origin is not None and origin != f"{request.url.scheme}://{host}":
+        return False
+    return request.headers.get("sec-fetch-site", "none") in {"none", "same-origin"}
+
+
 def create_app(
     store: Store,
     *,
     agents: Collection[str],
-    token: str,
+    token: str | None,
     chat_agents: Collection[str] | None = None,
 ) -> FastAPI:
     """`agents` are the names workers know. A run for any other would wait forever.
 
     `chat_agents` are the ones the chat page offers, by default all of them.
+    `token=None` asks for no token. Only use it when listening on this machine alone.
     """
-    if not token:
-        raise ValueError("the API needs a token")
+    if token is not None and not token:
+        raise ValueError("the token is empty; pass None to ask for no token")
 
     def authorise(
+        request: Request,
         credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
     ) -> None:
+        if token is None:
+            if not is_local(request):
+                raise HTTPException(403, "only this machine may use the API without a token")
+            return
         sent = credentials.credentials if credentials else ""
         if not secrets.compare_digest(sent.encode(), token.encode()):
             raise HTTPException(401, "missing or wrong token", {"WWW-Authenticate": "Bearer"})
