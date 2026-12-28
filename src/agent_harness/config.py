@@ -10,6 +10,7 @@ import yaml
 from mcp import StdioServerParameters
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .compaction import CompactionSettings, WritesText, find_strategy
 from .models import Agent
 from .policy import ToolPolicy
 
@@ -40,6 +41,7 @@ class AgentConfig(BaseModel):
 
     factory: str  # "module:callable"
     options: dict[str, Any] = {}  # passed to the factory as keyword arguments
+    compaction: CompactionSettings = CompactionSettings()
 
 
 class Config(BaseModel):
@@ -63,4 +65,15 @@ class Config(BaseModel):
                 agent = AgentConfig(factory=agent)
             module, _, factory = agent.factory.partition(":")
             agents[name] = getattr(importlib.import_module(module), factory)(**agent.options)
+        for name, settings in self.compaction().items():
+            find_strategy(settings.strategy)  # so that a mistake stops the worker at start-up
+            if settings.strategy == "summarize" and not isinstance(agents[name], WritesText):
+                raise ValueError(f"agent {name!r} can't summarize: it has no complete() method")
         return agents
+
+    def compaction(self) -> dict[str, CompactionSettings]:
+        return {
+            name: agent.compaction
+            for name, agent in self.agents.items()
+            if isinstance(agent, AgentConfig)
+        }

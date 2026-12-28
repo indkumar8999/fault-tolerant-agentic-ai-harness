@@ -158,8 +158,9 @@ def google_429(quota, delay):
         (httpx2.Response(429, headers={"retry-after": "7"}), 8),
         (google_429("GenerateRequestsPerMinutePerProjectPerModel-FreeTier", "34.5s"), 35.5),
         (google_429("GenerateRequestsPerDayPerProjectPerModel-FreeTier", "2s"), 3600),
+        (httpx2.Response(429, json={"error": "Resource has been exhausted"}), 30),
     ],
-    ids=["header", "per_minute", "per_day"],
+    ids=["header", "per_minute", "per_day", "no_details"],
 )
 def test_rate_limits_say_how_long_to_wait(response, seconds):
     error = _rate_limit(response)

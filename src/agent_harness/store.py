@@ -15,6 +15,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
+from .compaction import CompactionRecord
 from .models import (
     CallOutcome,
     Lease,
@@ -192,7 +193,8 @@ class Store:
     async def history(self, run_id: UUID) -> list[StepRecord]:
         async with self._pool.connection() as conn:
             cur = await conn.execute(
-                """SELECT s.seq, s.tool, s.arguments, s.status, s.outcome, s.tries, s.agent_state,
+                """SELECT s.seq, s.tool, s.arguments, s.status, s.outcome, s.tries,
+                          s.agent_state, s.tokens,
                           p.status AS approval,
                           extract(epoch FROM clock_timestamp() - a.started_at)::float8
                               AS seconds_since_start
@@ -208,6 +210,15 @@ class Store:
             )
             rows = await cur.fetchall()
         return [StepRecord(**{**row, "status": StepStatus(row["status"])}) for row in rows]
+
+    async def compactions(self, run_id: UUID) -> list[CompactionRecord]:
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                """SELECT upto_seq, made_at_seq, strategy, summary, tokens
+                   FROM compactions WHERE run_id = %s ORDER BY id""",
+                (run_id,),
+            )
+            return [CompactionRecord(**row) for row in await cur.fetchall()]
 
     async def cancel(self, run_id: UUID) -> RunStatus:
         """Cancel now if no worker holds the run, else ask its worker to stop."""
@@ -334,14 +345,32 @@ class Store:
     async def save_decision(self, lease: Lease, seq: int, call: ToolCall) -> None:
         async with self._fenced(lease) as (conn, _):
             await conn.execute(
-                """INSERT INTO steps (run_id, seq, tool, arguments, agent_state)
-                   VALUES (%s, %s, %s, %s::jsonb, %s::json)""",
+                """INSERT INTO steps (run_id, seq, tool, arguments, agent_state, tokens)
+                   VALUES (%s, %s, %s, %s::jsonb, %s::json, %s)""",
                 (
                     lease.run_id,
                     seq,
                     _clean(call.tool),
                     _json(call.arguments),
                     json.dumps(call.agent_state, allow_nan=False),
+                    call.tokens,
+                ),
+            )
+            await self._mark_progress(conn, lease)
+
+    async def save_compaction(self, lease: Lease, record: CompactionRecord) -> None:
+        async with self._fenced(lease) as (conn, _):
+            await conn.execute(
+                """INSERT INTO compactions
+                       (run_id, upto_seq, made_at_seq, strategy, summary, tokens)
+                   VALUES (%s, %s, %s, %s, %s, %s)""",
+                (
+                    lease.run_id,
+                    record.upto_seq,
+                    record.made_at_seq,
+                    record.strategy,
+                    _clean(record.summary),
+                    record.tokens,
                 ),
             )
             await self._mark_progress(conn, lease)

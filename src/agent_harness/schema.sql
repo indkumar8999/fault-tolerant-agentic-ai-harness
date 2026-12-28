@@ -67,3 +67,18 @@ CREATE TABLE IF NOT EXISTS approvals (
 );
 
 CREATE INDEX IF NOT EXISTS approvals_pending ON approvals (created_at) WHERE status = 'pending';
+
+ALTER TABLE steps ADD COLUMN IF NOT EXISTS tokens bigint NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS compactions (
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    run_id      uuid NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
+    upto_seq    integer NOT NULL,
+    made_at_seq integer NOT NULL,
+    strategy    text NOT NULL,
+    summary     text,
+    tokens      bigint NOT NULL DEFAULT 0,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS compactions_run ON compactions (run_id, id);

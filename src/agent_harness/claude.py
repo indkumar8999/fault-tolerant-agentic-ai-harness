@@ -10,7 +10,7 @@ from typing import Any
 
 import anthropic
 
-from .agents import NOT_RETRYABLE, SYSTEM_PROMPT, as_text, tokens_used
+from .agents import NOT_RETRYABLE, SYSTEM_PROMPT, as_text, check_budget, opening_message
 from .models import Finish, NeedsHuman, RetryLater, RunContext, StepStatus, ToolCall
 
 CHEAPEST_MODEL = "claude-haiku-5-5"
@@ -38,17 +38,28 @@ class ClaudeAgent:
         self._settings = {
             "model": model,
             "max_tokens": max_tokens,
-            "system": system,
             "output_config": {"effort": effort},
-            # Each step resends the conversation, and cached input costs a tenth as much.
-            "cache_control": {"type": "ephemeral"},
-            # The runtime saves and recovers one tool call per step.
-            "tool_choice": {"type": "auto", "disable_parallel_tool_use": True},
         }
+        self._system = system
 
     async def next_step(self, context: RunContext) -> ToolCall | Finish:
-        used = tokens_used(context, self._max_run_tokens)
-        response = await self._ask(context)
+        check_budget(context, self._max_run_tokens)
+        response = await self._ask(
+            system=self._system,
+            messages=_messages(context),
+            # Each step resends the conversation, and cached input costs a tenth as much.
+            cache_control={"type": "ephemeral"},
+            # The runtime saves and recovers one tool call per step.
+            tool_choice={"type": "auto", "disable_parallel_tool_use": True},
+            tools=[
+                {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "input_schema": tool.input_schema,
+                }
+                for tool in context.tools
+            ],
+        )
         tokens = _total_tokens(response.usage)
 
         match response.stop_reason:
@@ -57,20 +68,20 @@ class ClaudeAgent:
                 if len(calls) != 1:
                     raise RuntimeError(f"expected one tool call, got {len(calls)}")
                 # Claude must get its reply back unchanged, including any thinking blocks.
-                state = {"content": response.to_dict(mode="json")["content"], "tokens": tokens}
-                return ToolCall(calls[0].name, calls[0].input, state)
+                state = {"content": response.to_dict(mode="json")["content"]}
+                return ToolCall(calls[0].name, calls[0].input, state, tokens)
             case "end_turn":
-                answer = "".join(block.text for block in response.content if block.type == "text")
-                return Finish({"answer": answer, "tokens": used + tokens})
-            case "refusal":
-                raise NeedsHuman("Claude declined to continue this task")
-            case "model_context_window_exceeded":
-                raise NeedsHuman("the conversation no longer fits in the model's context window")
+                return Finish({"answer": _text(response), "tokens": context.tokens_used + tokens})
             case reason:
-                # For example "max_tokens". The reply is incomplete, so don't run any of it.
-                raise RuntimeError(f"Claude stopped early: {reason}")
+                raise _stopped(reason)
 
-    async def _ask(self, context: RunContext) -> anthropic.types.Message:
+    async def complete(self, system: str, text: str) -> tuple[str, int]:
+        response = await self._ask(system=system, messages=[{"role": "user", "content": text}])
+        if response.stop_reason != "end_turn":
+            raise _stopped(response.stop_reason)
+        return _text(response), _total_tokens(response.usage)
+
+    async def _ask(self, **request: Any) -> anthropic.types.Message:
         if self._client is None:
             # The SDK finds credentials in the environment or in an `ant auth login` profile.
             client = anthropic.AsyncAnthropic(timeout=60)
@@ -80,18 +91,7 @@ class ClaudeAgent:
                 )
             self._client = client
         try:
-            return await self._client.messages.create(
-                **self._settings,
-                tools=[
-                    {
-                        "name": tool.name,
-                        "description": tool.description,
-                        "input_schema": tool.input_schema,
-                    }
-                    for tool in context.tools
-                ],
-                messages=_messages(context),
-            )
+            return await self._client.messages.create(**self._settings, **request)
         except anthropic.CredentialsError as error:
             raise NeedsHuman(f"Claude credentials don't work: {error}") from error
         except anthropic.APIStatusError as error:
@@ -107,10 +107,12 @@ class ClaudeAgent:
 
 def _messages(context: RunContext) -> list[dict[str, Any]]:
     """Rebuild the conversation. Earlier messages must come out identical every time."""
-    task = context.input if isinstance(context.input, str) else as_text(context.input)
-    messages: list[dict[str, Any]] = [{"role": "user", "content": task}]
+    messages: list[dict[str, Any]] = [{"role": "user", "content": opening_message(context)}]
     for step in context.history:
         content = step.agent_state["content"]
+        if step.seq < context.compacted_at:
+            # Claude accepts a thinking block only after the exact history it was written for.
+            content = [block for block in content if "thinking" not in block["type"]]
         call_id = next(block["id"] for block in content if block["type"] == "tool_use")
         result = {
             "type": "tool_result",
@@ -121,6 +123,19 @@ def _messages(context: RunContext) -> list[dict[str, Any]]:
         messages.append({"role": "assistant", "content": content})
         messages.append({"role": "user", "content": [result]})
     return messages
+
+
+def _text(response: anthropic.types.Message) -> str:
+    return "".join(block.text for block in response.content if block.type == "text")
+
+
+def _stopped(reason: str | None) -> Exception:
+    if reason == "refusal":
+        return NeedsHuman("Claude declined to continue this task")
+    if reason == "model_context_window_exceeded":
+        return NeedsHuman("the conversation no longer fits in the model's context window")
+    # For example "max_tokens". The reply is incomplete, so don't use any of it.
+    return RuntimeError(f"Claude stopped early: {reason}")
 
 
 def _total_tokens(usage: anthropic.types.Usage) -> int:

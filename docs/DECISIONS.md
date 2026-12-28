@@ -185,3 +185,43 @@ routes, because they mean different things.
 **Decision:** Pass it only the variables in its own `env` config, plus basics such as `PATH`.
 **Why:** It used to inherit everything, so a tool could have read API keys, or the token and
 approved its own calls.
+
+## 28. Compaction changes the view, never the record (2026-12-27)
+
+**Decision:** Save each compaction next to the step log, and rebuild the shortened history from both.
+**Why:** Nothing is lost for debugging or recovery, and a new worker shows the model exactly the same
+history. That also keeps provider caching working between compactions.
+
+## 29. Strategies are chosen in config (2026-12-27)
+
+**Decision:** The runtime decides *when* to compact and saves the result. A strategy only decides
+*what* replaces the old steps. Each is one async function, named in `harness.yaml` for each agent,
+and a mistake in the name stops the worker at start-up.
+**Instead of:** Provider features such as Claude's server-side compaction, which can't be shared
+between models or saved by us in the same way. Searching old steps on demand is possible later as a
+custom strategy plus a tool.
+
+## 30. The runtime lists past actions itself (2026-12-27)
+
+**Decision:** Add a list of hidden calls that may have changed something, read from the database.
+**Why:** A summary can leave out an action, and an agent that forgets one may repeat it.
+**Limit:** It holds the latest 100, and cuts long arguments.
+
+## 31. Remove Claude's thinking from steps kept through a compaction (2026-12-27)
+
+**Decision:** Steps decided before the latest compaction are resent without thinking blocks.
+**Why:** Claude checks that a thinking block follows the exact history it was written for, and
+compaction changes that history.
+
+## 32. Compact only when it frees enough (2026-12-27)
+
+**Decision:** Skip it unless it frees a quarter of the trigger size, and half as much as it keeps.
+**Why:** When recent results alone are large, the first version made a new summary on almost every
+step.
+
+## 33. Summarize by default in the shipped config (2026-12-27)
+
+**Decision:** `harness.yaml` uses `summarize` for both LLM agents. The code's own default is `none`.
+**Why:** In the live comparison it kept every fact the task needed and used 30% fewer tokens than no
+compaction. `drop_steps` had to keep reading the same records again. See the build log.
+**Watch for:** That was one task and one run each, so it is a hint and not proof.

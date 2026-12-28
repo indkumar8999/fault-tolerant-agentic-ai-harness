@@ -15,12 +15,20 @@ agents:
       api_key_env: GEMINI_API_KEY
       model: gemini-3.1-flash-lite  # the cheapest one open to new users, free on the free tier
       max_run_tokens: 100000
+    compaction:  # what to do when the history sent to the model gets long
+      strategy: summarize  # or none, clear_results, drop_steps, or your own "module:function"
+      trigger_tokens: 20000
+      keep_recent_steps: 5
   claude:
     factory: agent_harness.claude:ClaudeAgent
     options:
       model: claude-haiku-5-5  # the cheapest Claude model
       effort: low
       max_run_tokens: 300000  # pause a run that uses more than this
+    compaction:  # what to do when the history sent to the model gets long
+      strategy: summarize  # or none, clear_results, drop_steps, or your own "module:function"
+      trigger_tokens: 20000
+      keep_recent_steps: 5
 
 lease_seconds: 15
 concurrency: 4

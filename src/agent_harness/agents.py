@@ -24,12 +24,18 @@ def as_text(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
-def tokens_used(context: RunContext, limit: int) -> int:
-    """Tokens used by a run's saved steps. Pauses the run if they reach the limit."""
-    used = sum(step.agent_state["tokens"] for step in context.history)
-    if used >= limit:
-        raise NeedsHuman(f"used {used} tokens, over the limit of {limit} for one run")
-    return used
+def check_budget(context: RunContext, limit: int) -> None:
+    """Pause the run if its saved steps have used up the limit."""
+    if context.tokens_used >= limit:
+        raise NeedsHuman(
+            f"used {context.tokens_used} tokens, over the limit of {limit} for one run"
+        )
+
+
+def opening_message(context: RunContext) -> str:
+    """The task, followed by the summary if older steps were compacted."""
+    task = context.input if isinstance(context.input, str) else as_text(context.input)
+    return f"{task}\n\n{context.summary}" if context.summary else task
 
 
 class ScriptedAgent:
@@ -40,7 +46,7 @@ class ScriptedAgent:
 
     async def next_step(self, context: RunContext) -> ToolCall | Finish:
         script = context.input["script"]
-        position = len(context.history)
+        position = context.steps_taken
         if position < len(script):
             return ToolCall(script[position]["tool"], script[position].get("arguments", {}))
         return Finish([step.outcome for step in context.history])

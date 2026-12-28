@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Collection
+from dataclasses import asdict
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -84,6 +85,14 @@ class Step(BaseModel):
     approval: str | None
     outcome: Any
     attempts: list[Attempt]
+
+
+class Compaction(BaseModel):
+    upto_seq: int
+    made_at_seq: int
+    strategy: str
+    summary: str | None
+    tokens: int
 
 
 def create_app(store: Store, *, agents: Collection[str], token: str) -> FastAPI:
@@ -165,6 +174,12 @@ def create_app(store: Store, *, agents: Collection[str], token: str) -> FastAPI:
             }
             for step in await store.history(run_id)
         ]
+
+    @app.get("/runs/{run_id}/compactions", response_model=list[Compaction], **secured)
+    async def get_compactions(run_id: UUID) -> Any:
+        """When the history shown to the model was shortened, and what replaced it."""
+        await store.get_run(run_id)
+        return [asdict(record) for record in await store.compactions(run_id)]
 
     @app.get("/approvals", response_model=list[Approval], **secured)
     async def list_approvals() -> Any:

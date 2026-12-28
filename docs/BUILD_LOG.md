@@ -2,6 +2,42 @@
 
 Newest first. Each entry says what was built, how it was checked, what broke, and what's next.
 
+## 2026-12-27: Compaction
+
+**Built**
+- History compaction with four settings and room for custom ones (`compaction.py`), chosen for each
+  agent in `harness.yaml`
+- A design for conversations, not built yet ([CONVERSATIONS.md](CONVERSATIONS.md))
+
+**Checked:** 200 tests pass, 22 of them new. Four deliberate bugs are caught: dropping the list of
+actions, resending old Claude thinking, forgetting hidden spending, and compacting too often.
+
+**Live comparison** on Gemini: read 8 bulky records, log each one, then report every price and the
+total. One run each, compacting at about 2,000 tokens.
+
+| Strategy | Finished? | Answer | Tokens | Biggest request | Repeated actions |
+|---|---|---|---|---|---|
+| `none` | Yes | All correct | 54,591 | 5,712 | 0 |
+| `summarize` | Yes | All correct | 38,179 | 3,234 | 0 |
+| `clear_results` | Stopped by the test's request cap | - | - | - | 0 |
+| `drop_steps` | No: kept rereading records until the cap | - | 56,933 | 3,114 | 0 |
+
+**Learned**
+- One summary wrongly said the logging was still to do for all 8 items. The runtime's list showed it
+  was done, and nothing was logged twice. That is the failure the list is there for.
+- Gemini's free tier allows 15 requests a minute for this model. Runs waited about a minute and
+  continued by themselves.
+
+**Found and fixed**
+- Gemini sometimes sends a 429 without a waiting time, which counted as a failure. It now waits 30 s.
+- With large recent results, the first version made a new summary on almost every step.
+
+**Not tested yet:** compaction with the real Claude API, and summaries over hundreds of steps.
+
+**Next**
+1. Conversations
+2. Kubernetes as a test workload
+
 ## 2026-12-27: HTTP API and approvals
 
 **Built**

@@ -9,11 +9,23 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from uuid import UUID
 
+import psycopg
+
+from .compaction import (
+    CompactionRecord,
+    CompactionRequest,
+    CompactionSettings,
+    describe,
+    find_strategy,
+    plan,
+    visible,
+)
 from .gateway import ToolGateway
 from .models import (
     Agent,
     Finish,
     Lease,
+    LeaseLost,
     NeedsHuman,
     OutcomeKind,
     RetryLater,
@@ -50,6 +62,7 @@ class Engine:
     policies: Mapping[str, ToolPolicy] = field(default_factory=dict)
     default_policy: ToolPolicy = ToolPolicy()  # for tools that policies doesn't list
     settings: EngineSettings = EngineSettings()
+    compaction: Mapping[str, CompactionSettings] = field(default_factory=dict)  # by agent
     hooks: Sequence[EventHook] = ()
     probe: Probe | None = None  # the fault injector's way in; None in production
 
@@ -82,8 +95,9 @@ class Engine:
             else:
                 await self.store.release(lease, self._backoff(lease.failures), reason, failed=True)
             return False
-        context = RunContext(lease.run_id, lease.input, tuple(steps), tools)
         try:
+            async with asyncio.timeout(self.settings.agent_timeout_seconds):
+                context = await self._context(lease, steps, tools)
             async with asyncio.timeout(self.settings.agent_timeout_seconds):
                 decision = await self.agents[lease.agent].next_step(context)
             if not isinstance(decision, Finish) and not (
@@ -92,6 +106,8 @@ class Engine:
                 and isinstance(decision.arguments, dict)
             ):
                 raise TypeError(f"not a valid decision: {decision!r}")
+        except (LeaseLost, psycopg.OperationalError):
+            raise  # not the agent's fault
         except NeedsHuman as error:
             await self.store.pause(lease, str(error))
             return False
@@ -190,6 +206,46 @@ class Engine:
         delay = self._backoff(step.tries)
         await self.store.release(lease, delay, f"{step.tool}: {outcome.value}")
         return False
+
+    async def _context(
+        self, lease: Lease, steps: list[StepRecord], tools: tuple[ToolSpec, ...]
+    ) -> RunContext:
+        """Build what the agent sees, first compacting the history if it has grown too big."""
+        records = await self.store.compactions(lease.run_id) if steps else []
+        view = visible(steps, records)
+        settings = self.compaction.get(lease.agent, CompactionSettings())
+        strategy = find_strategy(settings.strategy)
+        upto = plan(settings, view) if strategy else None
+        if upto is not None:
+            start = len(view.hidden)
+            request = CompactionRequest(
+                lease.input,
+                view.summary,
+                tuple(steps[start:upto]),
+                self.agents[lease.agent],
+                settings.options,
+            )
+            made = await strategy(request)
+            await self._point("compaction_made", lease)
+            record = CompactionRecord(
+                upto, len(steps), settings.strategy, made.summary, made.tokens
+            )
+            await self.store.save_compaction(lease, record)
+            await self._point("compaction_saved", lease)
+            log.info("run %s: compacted steps before %d", lease.run_id, upto)
+            records.append(record)
+            view = visible(steps, records)
+        spent = sum(step.tokens for step in steps) + sum(record.tokens for record in records)
+        return RunContext(
+            lease.run_id,
+            lease.input,
+            view.steps,
+            tools,
+            describe(view, self.policies, self.default_policy),
+            steps_taken=len(steps),
+            tokens_used=spent,
+            compacted_at=view.made_at_seq,
+        )
 
     async def _visible_tools(self) -> tuple[ToolSpec, ...]:
         return tuple(

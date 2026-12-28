@@ -39,6 +39,7 @@ class ToolCall:
     arguments: dict[str, Any] = field(default_factory=dict)
     # Anything the agent needs back, unchanged, to continue from this step. Must be JSON.
     agent_state: Any = None
+    tokens: int = 0  # what this decision cost, for the run's token limit
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,7 @@ class StepRecord:
     seconds_since_start: float | None  # age of the latest attempt, by the database clock
     agent_state: Any = None
     approval: str | None = None  # "pending", "approved", "rejected", or None if never asked
+    tokens: int = 0
 
 
 @dataclass(frozen=True)
@@ -72,12 +74,20 @@ class ToolSpec:
 
 @dataclass(frozen=True)
 class RunContext:
-    """Everything an agent may use to choose the next step."""
+    """Everything an agent may use to choose the next step.
+
+    After compaction, `history` holds only the steps that are still visible, and `summary` stands
+    for the rest.
+    """
 
     run_id: UUID
     input: Any
     history: tuple[StepRecord, ...]
     tools: tuple[ToolSpec, ...] = ()
+    summary: str | None = None
+    steps_taken: int = 0  # including hidden steps
+    tokens_used: int = 0  # including hidden steps and the cost of compaction
+    compacted_at: int = 0  # steps before this were decided when the history looked different
 
 
 class NeedsHuman(Exception):

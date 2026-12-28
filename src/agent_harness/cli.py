@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import sys
+from dataclasses import asdict
 from uuid import UUID
 
 from .config import Config
@@ -63,7 +64,12 @@ async def _run(args: argparse.Namespace, dsn: str) -> None:
             McpGateway(config.tool_server.target()) as gateway,
         ):
             engine = Engine(
-                store, gateway, config.load_agents(), config.tools, config.unlisted_tools
+                store,
+                gateway,
+                config.load_agents(),
+                config.tools,
+                config.unlisted_tools,
+                compaction=config.compaction(),
             )
             await Worker(engine, concurrency=config.concurrency).run_forever()
         return
@@ -118,6 +124,9 @@ async def _run(args: argparse.Namespace, dsn: str) -> None:
                         "attempts": [a["status"] for a in attempts if a["seq"] == step.seq],
                     }
                     for step in await store.history(args.run_id)
+                ]
+                shown["compactions"] = [
+                    asdict(record) for record in await store.compactions(args.run_id)
                 ]
                 print(json.dumps(shown, indent=2, default=str))
 
