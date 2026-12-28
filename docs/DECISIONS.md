@@ -244,3 +244,10 @@ same commit that finishes the run.
 
 **Decision:** Only an explicit answer to one exact call approves it. Messages sent meanwhile wait.
 **Why:** "Yes, go ahead" doesn't say what is being approved, and a model shouldn't interpret it.
+
+## 37. Tests on GitHub use no API keys (2026-12-28)
+
+**Decision:** Every push and pull request runs the full suite against simulated models.
+**Why:** It is free and repeatable, and a pull request from a stranger can't reach a secret, because
+there are none.
+**Limit:** Live model runs stay manual and are recorded in the build log.

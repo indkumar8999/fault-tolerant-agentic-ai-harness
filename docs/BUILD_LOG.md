@@ -2,6 +2,23 @@
 
 Newest first. Each entry says what was built, how it was checked, what broke, and what's next.
 
+## 2026-12-28: Ready for GitHub
+
+**Built:** a workflow that lints and runs all the tests on every push (`.github/workflows/tests.yml`).
+
+**Checked**
+- No API keys or local paths in any commit.
+- A fresh copy installs and passes all 220 tests on Python 3.12 and 3.13, with no API keys set.
+- Benchmarks rerun after compaction and conversations: 22 ms per step (was 21), the same scaling, and
+  a ceiling about 12% lower.
+
+**Not tested yet:** the workflow itself, which first runs when the repo is pushed. The tests have only
+run on macOS so far, so Linux may turn something up.
+
+**Next**
+1. Publish, then fix anything the first workflow run finds
+2. Kubernetes as a test workload
+
 ## 2026-12-27: Conversations
 
 **Built**

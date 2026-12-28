@@ -1,0 +1,57 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e '.[dev]'
+      - run: ruff check .
+      - run: ruff format --check .
+
+  test:
+    name: ${{ matrix.suite.name }} (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+        suite:
+          - name: core
+            args: --ignore=tests/test_crashes.py --ignore=tests/test_chaos.py
+          - name: killed workers
+            args: tests/test_crashes.py
+          - name: random faults
+            args: tests/test_chaos.py
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      # The tests start their own server, so they only need PostgreSQL's programs.
+      - name: Put PostgreSQL on the PATH
+        run: |
+          ls -d /usr/lib/postgresql/*/bin >/dev/null 2>&1 || sudo apt-get install -y postgresql
+          ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1 >> "$GITHUB_PATH"
+      - run: pip install -e '.[dev]'
+      - run: pytest ${{ matrix.suite.args }}

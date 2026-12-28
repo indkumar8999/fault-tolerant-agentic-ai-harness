@@ -49,6 +49,8 @@ and a `checkable` tool must not land later than its `settle_seconds` allows.
 
 You need Python 3.12+ and PostgreSQL 14+.
 
+Run these from a copy of this repository:
+
 ```bash
 python3 -m venv .venv && source .venv/bin/activate && pip install -e '.[dev]'
 ```
@@ -237,16 +239,17 @@ independent, so these can run at the same time in separate terminals:
 | `test_crashes.py` | Real workers killed or frozen at each point, for each kind of tool |
 | `test_chaos.py` | Several workers under random faults, with fixed seeds |
 
-Effects are counted from the tool server's own log, not from the harness's database.
+Every push runs them on GitHub with Python 3.12 and 3.13. Effects are counted from the tool server's
+own log, not from the harness's database.
 
 ## Performance
 
 On an M2 laptop, with a simulated model and tools:
 
-- **Recovery:** 20 of 20 runs recovered after their worker was killed, in 13.5 s (median) with a
-  15 s lease, or 2.0 s with a 2 s lease.
-- **Overhead:** about 21 ms per step with every commit forced to the drive.
-- **Scaling:** 8 workers finished 3,136 five-step runs per minute, 8.2 times as many as one worker.
+- **Recovery:** 20 of 20 runs recovered after their worker was killed, in 11.4 s (median) with a
+  15 s lease, or 2.1 s with a 2 s lease.
+- **Overhead:** about 22 ms per step with every commit forced to the drive.
+- **Scaling:** 8 workers finished 3,103 five-step runs per minute, 8.3 times as many as one worker.
 
 See the [benchmarks](docs/BENCHMARKS.md) for the method and its limits.
 
@@ -255,3 +258,7 @@ See the [benchmarks](docs/BENCHMARKS.md) for the method and its limits.
 - [Decision log](docs/DECISIONS.md): what was chosen, why, and what else was considered
 - [Conversations](docs/CONVERSATIONS.md): how follow-up messages work
 - [Build log](docs/BUILD_LOG.md): what was built, what broke, and what's next
+
+## License
+
+[MIT](LICENSE)
